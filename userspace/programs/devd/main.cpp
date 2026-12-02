@@ -113,10 +113,11 @@ int main() {
     win64[GPA_PDPT / 8] = GPA_PD | 0x03;
     win64[GPA_PD / 8] = 0ull | 0x87;
     win64[GPA_PD / 8 + 1] = 0x200000ull | 0x87;
-    // bar window: pdpt3 for pml4[3], pd3 for the bar's 1 gib region, one
-    // pt frame per 2 mib region the bar touches; 4k ptes with pcd (the
-    // ept emt=uc makes it stick regardless)
-    win64[GPA_PDPT3 / 8 + ((0xFEBC0000ull >> 30) & 511)] = GPA_PD3 | 0x03;
+    // bar window: pdpt for pml4[0] serves the bar's 1 gib region (va
+    // 0xfebc0000 walks pml4[0] -> pdpt[3]), pd3 its pd, one pt frame per
+    // 2 mib region the bar touches; 4k ptes with pcd (the ept emt=uc makes
+    // it stick regardless)
+    win64[GPA_PDPT / 8 + 3] = GPA_PD3 | 0x03;
     u64 pt_gpa = GPA_PT0;
     u64 cur_pd = 0xFFFF;
     for (u64 p = 0; p < pages; ++p) {

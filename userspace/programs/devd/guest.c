@@ -153,18 +153,18 @@ __asm__(".text\n"
         "    pop %rax\n"
         "    iretq\n");
 
-static u32 irq_count;
-static u32 jiffies; /* advanced by the monitor's nudge vector only */
+static volatile u32 irq_count;
+static volatile u32 jiffies; /* advanced by the monitor's nudge vector only */
 static u32 rx_cursor;
 static u32 tx_slot;
 static u16 ip_id;
 static u64 our_mac;
 static u64 gw_mac;
 static u32 gw_ok;
-static u32 lsc_seen;
-static u32 pkq_head;
-static u32 pkq_tail;
-static u32 pkq_len[PKTS];
+static volatile u32 lsc_seen;
+static volatile u32 pkq_head;
+static volatile u32 pkq_tail;
+static volatile u32 pkq_len[PKTS];
 static u32 pkq_drop;
 static u32 ping_replied;
 
@@ -430,7 +430,7 @@ static void do_udp_echo(volatile const u8 *pkt, u16 len) {
     u16 ulen = be16(u + 4);
     u16 sport = be16(u);
     u16 dport = be16(u + 2);
-    if (dport != ECHO_PORT || ulen < 8 || ulen > BUFSZ ||
+    if (dport != ECHO_PORT || ulen < 8 || ulen > 1566 ||
         14u + ihl + ulen > (u32)len) {
         return;
     }
@@ -712,7 +712,7 @@ static void conn_input(const u8 *f, u32 flen, u32 now, u8 *seg) {
                 u32 l = f[i + 1] ? f[i + 1] : 1;
                 if (kind == 2 && l == 4 && i + 3 < th + doff) {
                     u32 m = load16(f + i + 2);
-                    peer_mss = m > 64 ? m : 64;
+                    peer_mss = m > 1460 ? 1460 : (m > 64 ? m : 64);
                 }
                 i += l;
             }

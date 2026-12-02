@@ -74,6 +74,9 @@ void on_event(const EqEvent& ev) {
 // token bytes for capability handoff)
 
 long request(long pid, const char* what, u64 len, char* buf, u64 max) {
+    for (u64 i = 0; i < max; ++i) {
+        buf[i] = 0;
+    }
     send(static_cast<u64>(pid), what, len);
     return recv(static_cast<u64>(pid), buf, max);
 }
@@ -203,7 +206,7 @@ int main() {
     }
 
     // "EQH" + the 8-byte token, little-endian: hello posts with it
-    char msg[12];
+    char msg[11];
     msg[0] = 'E';
     msg[1] = 'Q';
     msg[2] = 'H';

@@ -134,10 +134,10 @@ u32 eq_drive(long handle, void* base, void (*cb)(const EqEvent&)) {
             // chunk fully consumed: return it to the pool, release credit,
             // then follow the producer's chain to the next chunk
             u32 next = ld32(ch + 0);
+            st32(ch + 4, 0);
             ++cons;
             st64(h + 24, cons);
             st64(h + 40, 0);
-            st32(ch + 4, 0);
             eq_kick(handle);
             if (next >= nchunks) {
                 break; // broken chain: stop, the kernel flags the channel
