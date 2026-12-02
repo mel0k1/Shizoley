@@ -119,19 +119,17 @@ pub fn map(handle: u64, va: u64) -> i64 {
     if va & 0xFFF != 0 || va < 0x1000 || va.checked_add(bytes).is_none_or(|end| end > USER_LIMIT) {
         return -1;
     }
-    {
-        let maps = obj.maps.lock();
-        if maps.iter().any(|m| m.pid == cur.proc.id) {
-            serial_println!("[shm] pid {} already maps mem {}", cur.proc.id, obj_id);
-            return -1;
-        }
-    }
     let mut flags = PageTableFlags::PRESENT
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE
         | PageTableFlags::BIT_9;
     if rw {
         flags |= PageTableFlags::WRITABLE;
+    }
+    let mut maps = obj.maps.lock();
+    if maps.iter().any(|m| m.pid == cur.proc.id) {
+        serial_println!("[shm] pid {} already maps mem {}", cur.proc.id, obj_id);
+        return -1;
     }
     let mut installed = 0usize;
     {
@@ -153,6 +151,8 @@ pub fn map(handle: u64, va: u64) -> i64 {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(va + i as u64 * 0x1000));
             aspace.unmap_user_page(page);
         }
+        drop(aspace);
+        drop(maps);
         serial_println!(
             "[shm] map failed: collision at page {} of mem {}",
             installed,
@@ -160,11 +160,12 @@ pub fn map(handle: u64, va: u64) -> i64 {
         );
         return -1;
     }
-    obj.maps.lock().push(MemMap {
+    maps.push(MemMap {
         pid: cur.proc.id,
         va,
         npages,
     });
+    drop(maps);
     // the phys of frame 0 is the zero-copy proof: two processes mapping the
     // same object print the same frame number, no bytes ever moved
     serial_println!(

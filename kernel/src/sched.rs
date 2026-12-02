@@ -236,7 +236,8 @@ pub fn exit_current(code: i64) -> ! {
 }
 
 pub fn reap() {
-    let done: Vec<Arc<Task>> = core::mem::take(&mut *REAPED.lock());
+    let done: Vec<Arc<Task>> =
+        interrupts::without_interrupts(|| core::mem::take(&mut *REAPED.lock()));
     for task in done {
         serial_println!(
             "[sched] {} (pid {} tid {}) exited with code {}",

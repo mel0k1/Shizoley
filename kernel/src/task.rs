@@ -59,7 +59,13 @@ impl AddressSpace {
             new_root[i] = if i >= 256 {
                 entry
             } else {
-                copy_level2(&entry)?
+                match copy_level2(&entry) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        AddressSpace { pml4: root }.teardown();
+                        return Err(err);
+                    }
+                }
             };
         }
         // ring 3 may walk the lower half path; leaf grants stay supervisor-only

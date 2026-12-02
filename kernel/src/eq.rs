@@ -94,6 +94,13 @@ fn find(qid: u64) -> Option<Arc<Eq>> {
         .map(|(_, eq)| eq.clone())
 }
 
+fn try_find(qid: u64) -> Option<Arc<Eq>> {
+    let reg = EQS.try_lock()?;
+    reg.iter()
+        .find(|(id, _)| *id == qid)
+        .map(|(_, eq)| eq.clone())
+}
+
 // owner-aspace scalar helpers; work from any active CR3 via the physmap
 fn rd32(proc: &Process, base: u64, off: u64) -> Option<u32> {
     let mut b = [0u8; 4];
@@ -174,6 +181,28 @@ pub fn setup(base: u64, size: u64) -> i64 {
         return -1;
     }
     let proc = &cur.proc;
+    let mut clash: Option<u64> = None;
+    {
+        let reg = EQS.lock();
+        for (_, e) in reg.iter() {
+            if e.owner.id != cur.proc.id {
+                continue;
+            }
+            if base < e.base + e.size && e.base < base + size {
+                clash = Some(find_qid(&reg, e));
+                break;
+            }
+        }
+    }
+    if clash.is_some() {
+        serial_println!(
+            "[eq] setup refused: range {:#x}..{:#x} overlaps queue {}",
+            base,
+            base + size,
+            clash.unwrap_or(0)
+        );
+        return -1;
+    }
     // doorbell + seqs + error channel + cons_off + all chunk words start at zero
     if !wr32(proc, base, 12, 0)
         || !wr64(proc, base, 16, 0)
@@ -209,11 +238,13 @@ pub fn setup(base: u64, size: u64) -> i64 {
             continue;
         }
         if base < e.base + e.size && e.base < base + size {
+            clash = Some(find_qid(&reg, e));
+            drop(reg);
             serial_println!(
                 "[eq] setup refused: range {:#x}..{:#x} overlaps queue {}",
                 base,
                 base + size,
-                find_qid(&reg, e)
+                clash.unwrap_or(0)
             );
             return -1;
         }
@@ -223,6 +254,7 @@ pub fn setup(base: u64, size: u64) -> i64 {
     *nid += 1;
     drop(nid);
     reg.push((qid, eq));
+    drop(reg);
     // the caller's root capability: unguessable, every right of the kind
     let root = caps::install_root(caps::Obj::eq(qid), cur.proc.id);
     serial_println!(
@@ -385,6 +417,7 @@ fn post_bytes(qid: u64, opcode: u32, payload: &[u8]) -> i64 {
             }
             prod.seq += 1;
             prod.woff = 0;
+            let _ = wr64(&eq.owner, eq.base, 16, prod.seq);
             drop(prod);
             doorbell(&eq);
             wake_drivers(&eq);
@@ -400,7 +433,7 @@ pub fn post_nb(qid: u64, opcode: u32, payload: &[u8]) -> bool {
     if payload.len() > 64 {
         return false;
     }
-    let Some(eq) = find(qid) else {
+    let Some(eq) = try_find(qid) else {
         return false;
     };
     let elem_len = EQ_ELEM_HDR + payload.len();
@@ -415,82 +448,83 @@ pub fn post_nb(qid: u64, opcode: u32, payload: &[u8]) -> bool {
 
     // try_lock everywhere: we can run on top of an interrupted syscall that
     // legitimately holds these locks, so blocking from here is forbidden
-    let Some(mut prod) = eq.prod.try_lock() else {
-        return false;
-    };
-    let Some(mut aspace) = eq.owner.aspace.try_lock() else {
-        return false;
-    };
-    // error-channel writer for the paths below; we already hold the aspace,
-    // and from an irq context this is the only legal way to record state
-    let mark_err = |aspace: &mut crate::task::AddressSpace, code: u32| {
-        let mut b = [0u8; 4];
-        if aspace.read_bytes(eq.base + 32, &mut b) && u32::from_le_bytes(b) == 0 {
-            let _ = aspace.write_bytes(eq.base + 32, &code.to_le_bytes());
-        }
-        let mut b = [0u8; 4];
-        if aspace.read_bytes(eq.base + 36, &mut b) {
-            let c = u32::from_le_bytes(b).wrapping_add(1);
-            let _ = aspace.write_bytes(eq.base + 36, &c.to_le_bytes());
-        }
-        let mut b = [0u8; 4];
-        if aspace.read_bytes(eq.base + 12, &mut b) {
-            let n = u32::from_le_bytes(b) | NOTIFY_ERROR;
-            let _ = aspace.write_bytes(eq.base + 12, &n.to_le_bytes());
-        }
-    };
-    let mut b = [0u8; 8];
-    if !aspace.read_bytes(eq.base + 24, &mut b) {
-        return false;
-    }
-    let cons = u64::from_le_bytes(b);
-    if prod.seq < cons {
-        prod.seq = cons;
-    }
-    if prod.seq - cons >= eq.nchunks as u64 {
-        // no credit: the event is dropped — say so on the error channel
-        mark_err(&mut aspace, E_DROP);
-        return false;
-    }
-    // close the open chunk first when the element does not fit
-    let mut chunk_idx = (prod.seq % eq.nchunks as u64) as u32;
-    let mut chunk = eq.base + EQ_HDR + chunk_idx as u64 * eq.chunk_size as u64;
-    let data_cap = eq.chunk_size - 8;
-    if prod.woff > 0 && prod.woff as usize + elem_len > data_cap as usize {
-        let next = ((chunk_idx as u64 + 1) % eq.nchunks as u64) as u32;
-        if !aspace.write_bytes(chunk, &next.to_le_bytes()) {
+    interrupts::without_interrupts(|| {
+        let Some(mut prod) = eq.prod.try_lock() else {
+            return false;
+        };
+        let Some(mut aspace) = eq.owner.aspace.try_lock() else {
+            return false;
+        };
+        // error-channel writer for the paths below; we already hold the aspace,
+        // and from an irq context this is the only legal way to record state
+        let mark_err = |aspace: &mut crate::task::AddressSpace, code: u32| {
+            let mut b = [0u8; 4];
+            if aspace.read_bytes(eq.base + 32, &mut b) && u32::from_le_bytes(b) == 0 {
+                let _ = aspace.write_bytes(eq.base + 32, &code.to_le_bytes());
+            }
+            let mut b = [0u8; 4];
+            if aspace.read_bytes(eq.base + 36, &mut b) {
+                let c = u32::from_le_bytes(b).wrapping_add(1);
+                let _ = aspace.write_bytes(eq.base + 36, &c.to_le_bytes());
+            }
+            let mut b = [0u8; 4];
+            if aspace.read_bytes(eq.base + 12, &mut b) {
+                let n = u32::from_le_bytes(b) | NOTIFY_ERROR;
+                let _ = aspace.write_bytes(eq.base + 12, &n.to_le_bytes());
+            }
+        };
+        let mut b = [0u8; 8];
+        if !aspace.read_bytes(eq.base + 24, &mut b) {
             return false;
         }
-        if !aspace.write_bytes(chunk + 4, &(prod.woff | EQ_FULL).to_le_bytes()) {
+        let cons = u64::from_le_bytes(b);
+        if prod.seq < cons {
+            prod.seq = cons;
+        }
+        if prod.seq - cons >= eq.nchunks as u64 {
+            // no credit: the event is dropped — say so on the error channel
+            mark_err(&mut aspace, E_DROP);
             return false;
         }
-        prod.seq += 1;
-        prod.woff = 0;
-        chunk_idx = (prod.seq % eq.nchunks as u64) as u32;
-        chunk = eq.base + EQ_HDR + chunk_idx as u64 * eq.chunk_size as u64;
-    }
-    if prod.woff == 0 && !aspace.write_bytes(chunk + 4, &0u32.to_le_bytes()) {
-        return false;
-    }
-    if !aspace.write_bytes(chunk + 8 + prod.woff as u64, &elem[..elem_len]) {
-        return false;
-    }
-    prod.woff += elem_len as u32;
-    if !aspace.write_bytes(chunk + 4, &prod.woff.to_le_bytes()) {
-        return false;
-    }
-    // doorbell goes out under the same lock section
-    let mut d = [0u8; 4];
-    if aspace.read_bytes(eq.base + 12, &mut d) {
-        let cur = u32::from_le_bytes(d) | 1;
-        let _ = aspace.write_bytes(eq.base + 12, &cur.to_le_bytes());
-    }
-    drop(aspace);
-    drop(prod);
-    // never touch scheduler state with interrupts enabled: the timer could
-    // spin on SCHED forever while we hold it from a syscall context
-    interrupts::without_interrupts(|| wake_drivers(&eq));
-    true
+        // close the open chunk first when the element does not fit
+        let mut chunk_idx = (prod.seq % eq.nchunks as u64) as u32;
+        let mut chunk = eq.base + EQ_HDR + chunk_idx as u64 * eq.chunk_size as u64;
+        let data_cap = eq.chunk_size - 8;
+        if prod.woff > 0 && prod.woff as usize + elem_len > data_cap as usize {
+            let next = ((chunk_idx as u64 + 1) % eq.nchunks as u64) as u32;
+            if !aspace.write_bytes(chunk, &next.to_le_bytes()) {
+                return false;
+            }
+            if !aspace.write_bytes(chunk + 4, &(prod.woff | EQ_FULL).to_le_bytes()) {
+                return false;
+            }
+            prod.seq += 1;
+            let _ = aspace.write_bytes(eq.base + 16, &prod.seq.to_le_bytes());
+            prod.woff = 0;
+            chunk_idx = (prod.seq % eq.nchunks as u64) as u32;
+            chunk = eq.base + EQ_HDR + chunk_idx as u64 * eq.chunk_size as u64;
+        }
+        if prod.woff == 0 && !aspace.write_bytes(chunk + 4, &0u32.to_le_bytes()) {
+            return false;
+        }
+        if !aspace.write_bytes(chunk + 8 + prod.woff as u64, &elem[..elem_len]) {
+            return false;
+        }
+        prod.woff += elem_len as u32;
+        if !aspace.write_bytes(chunk + 4, &prod.woff.to_le_bytes()) {
+            return false;
+        }
+        // doorbell goes out under the same lock section
+        let mut d = [0u8; 4];
+        if aspace.read_bytes(eq.base + 12, &mut d) {
+            let cur = u32::from_le_bytes(d) | 1;
+            let _ = aspace.write_bytes(eq.base + 12, &cur.to_le_bytes());
+        }
+        drop(aspace);
+        drop(prod);
+        wake_drivers(&eq);
+        true
+    })
 }
 
 // block the current thread until the doorbell has bits; returns 1 =
@@ -520,7 +554,7 @@ pub fn wait(handle: u64) -> i64 {
         // consumer, or unread bytes in the open chunk. the EVENT bit is
         // advisory (the consumer clears it), so it must never gate sleep
         // on its own — a cleared bit with pending data would hang forever
-        let prod = rd64(&eq.owner, eq.base, 16).unwrap_or(0);
+        let prod = eq.prod.lock().seq;
         let cons = rd64(&eq.owner, eq.base, 24).unwrap_or(0);
         let mut pending = prod > cons;
         if !pending && prod == cons {
@@ -532,6 +566,9 @@ pub fn wait(handle: u64) -> i64 {
         }
         if pending || bits & (NOTIFY_EVENT | NOTIFY_ERROR) != 0 {
             return 1i64;
+        }
+        if try_find(qid).is_none() {
+            return -1;
         }
         {
             let t = cur.inner();
@@ -653,7 +690,10 @@ pub fn timer_tick(t: u64) {
         return;
     }
     TIMER_DEADLINE.store(0, Ordering::Release);
-    let qid = *TSINK_QID.lock();
+    let Some(qid) = TSINK_QID.try_lock().map(|g| *g) else {
+        TIMER_DEADLINE.store(d, Ordering::Release);
+        return;
+    };
     if qid == 0 {
         return;
     }
@@ -736,10 +776,6 @@ pub fn zpost(handle: u64, uaddr: u64, len: u64) -> i64 {
             }
             frames.push(frame);
         }
-    }
-    // pass 2: detach from the poster (from here on the pages are the queue's)
-    {
-        let mut aspace = cur.proc.aspace.lock();
         for i in 0..npages {
             let page =
                 Page::<Size4KiB>::containing_address(VirtAddr::new(uaddr + i as u64 * 0x1000));
@@ -821,7 +857,8 @@ pub fn zmap(handle: u64) -> i64 {
     let flags = PageTableFlags::PRESENT
         | PageTableFlags::WRITABLE
         | PageTableFlags::USER_ACCESSIBLE
-        | PageTableFlags::NO_EXECUTE;
+        | PageTableFlags::NO_EXECUTE
+        | PageTableFlags::BIT_9;
     let mut installed = 0usize;
     for (i, f) in g.frames.iter().enumerate() {
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(va + i as u64 * 0x1000));
@@ -929,7 +966,9 @@ fn zdrop_process(pid: u64) {
 
 // keyboard irq hook: forward scancode+ascii to the listening console queue
 pub fn kbd_event(scancode: u8, ascii: u8) {
-    let qid = *SINK_QID.lock();
+    let Some(qid) = SINK_QID.try_lock().map(|g| *g) else {
+        return;
+    };
     if qid == 0 {
         return;
     }

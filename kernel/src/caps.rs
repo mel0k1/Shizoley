@@ -108,20 +108,27 @@ static RNG: AtomicU64 = AtomicU64::new(0);
 // processes from guessing handle values. bit 63 stays clear so a token
 // can never look like the syscall error (-1) on the 64-bit boundary
 fn rnd() -> u64 {
-    let mut x = RNG.load(Ordering::Relaxed);
-    if x == 0 {
-        let (lo, hi): (u32, u32);
-        unsafe {
-            asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack, nomem));
+    loop {
+        let cur = RNG.load(Ordering::Relaxed);
+        let mut x = cur;
+        if x == 0 {
+            let (lo, hi): (u32, u32);
+            unsafe {
+                asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack, nomem));
+            }
+            x = ((hi as u64) << 32) | lo as u64 | 1;
         }
-        x = ((hi as u64) << 32) | lo as u64 | 1;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x &= !(1u64 << 63);
+        if RNG
+            .compare_exchange_weak(cur, x, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return x;
+        }
     }
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    x &= !(1u64 << 63);
-    RNG.store(x, Ordering::Relaxed);
-    x
 }
 
 // the object's owner registers its root handle; it carries every right
@@ -238,23 +245,26 @@ pub fn revoke(token: u64, caller_pid: u64) -> Result<usize, GrantErr> {
         Some(t) => *t,
         None => return Err(GrantErr::Bad),
     };
-    // authority: walk the parent chain looking for the caller
-    let mut hop = target;
-    let mut authorized = false;
-    loop {
-        if hop.pid == caller_pid {
-            authorized = true;
-            break;
-        }
-        if hop.parent == 0 {
-            break;
-        }
-        match inst
-            .iter()
-            .find(|i| i.token == hop.parent && i.obj == target.obj)
-        {
-            Some(next) => hop = *next,
-            None => break,
+    let mut authorized = inst
+        .iter()
+        .any(|i| i.obj == target.obj && i.parent == 0 && i.pid == caller_pid);
+    if !authorized {
+        let mut hop = target;
+        loop {
+            if hop.pid == caller_pid {
+                authorized = true;
+                break;
+            }
+            if hop.parent == 0 {
+                break;
+            }
+            match inst
+                .iter()
+                .find(|i| i.token == hop.parent && i.obj == target.obj)
+            {
+                Some(next) => hop = *next,
+                None => break,
+            }
         }
     }
     if !authorized {
