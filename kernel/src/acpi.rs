@@ -27,7 +27,7 @@ pub fn find_rsdp() -> Option<u64> {
     let ebda_seg = unsafe { ((bda + 0xE) as *const u16).read_unaligned() } as u64;
     if ebda_seg != 0 {
         let base = ebda_seg << 4;
-        if (0x8000..0x9_F000).contains(&base) {
+        if (0x8000..0xA_0000).contains(&base) {
             let virt = mapped(base, 1);
             if let Some(a) = scan(virt, 1024, |b| b[..8] == *RSDP_SIG && sum(&b[..20]) == 0) {
                 return Some(((a - virt) as u64) + base);
@@ -44,12 +44,14 @@ pub fn find_rsdp() -> Option<u64> {
 
 // a table's header: (virtual base, length); the checksum covers the
 // whole table, not just the header
-fn table(base_virt: usize) -> Option<(usize, usize)> {
+fn table_len(base_virt: usize) -> Option<usize> {
     let hdr = unsafe { core::slice::from_raw_parts(base_virt as *const u8, 36) };
     let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
-    if !(36..=(1 << 20)).contains(&len) {
-        return None;
-    }
+    (36..=(1 << 20)).contains(&len).then_some(len)
+}
+
+fn table(base_virt: usize) -> Option<(usize, usize)> {
+    let len = table_len(base_virt)?;
     let full = unsafe { core::slice::from_raw_parts(base_virt as *const u8, len) };
     if sum(full) != 0 {
         return None;
@@ -74,7 +76,11 @@ fn find_table(root_virt: usize, root_len: usize, wide: bool, sig: &[u8; 4]) -> O
         if phys == 0 || phys >= 0x1_0000_0000 {
             continue;
         }
-        let virt = mapped(phys, 1);
+        let hdr_virt = mapped(phys, 1);
+        let Some(tlen) = table_len(hdr_virt) else {
+            continue;
+        };
+        let virt = mapped(phys, tlen.div_ceil(0x1000) as u64);
         if let Some((v, len)) = table(virt) {
             if sig_at(v) == *sig {
                 let _ = len;
@@ -118,7 +124,11 @@ pub fn dmar_units() -> Vec<Drhd> {
     if root_phys == 0 || root_phys >= 0x1_0000_0000 {
         return out;
     }
-    let rv = mapped(root_phys, 1);
+    let rv0 = mapped(root_phys, 1);
+    let Some(rlen) = table_len(rv0) else {
+        return out;
+    };
+    let rv = mapped(root_phys, rlen.div_ceil(0x1000) as u64);
     let Some((_, root_len)) = table(rv) else {
         return out;
     };
@@ -131,7 +141,11 @@ pub fn dmar_units() -> Vec<Drhd> {
     let Some(dmar_phys) = dmar_phys else {
         return out;
     };
-    let dv = mapped(dmar_phys, 1);
+    let dv0 = mapped(dmar_phys, 1);
+    let Some(dlen0) = table_len(dv0) else {
+        return out;
+    };
+    let dv = mapped(dmar_phys, dlen0.div_ceil(0x1000) as u64);
     let Some((_, dmar_len)) = table(dv) else {
         return out;
     };

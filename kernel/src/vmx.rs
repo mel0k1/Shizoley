@@ -38,8 +38,10 @@ const IA32_VMX_PROC2: u32 = 0x48B; // secondary proc-based ctl caps (no true var
 const IA32_VMX_EPT_VPID_CAP: u32 = 0x48C;
 const IA32_VMX_MISC: u32 = 0x485;
 
-// ept_vpid_cap bits: 32 = invvpid exists (vpid usable), 26 = all-context invept
+// ept_vpid_cap bits: 32 = invvpid exists, 42 = invvpid all-context type
+// (executing type 2 without it is #ud), 26 = all-context invept
 const EPTVPID_VPID: u64 = 1 << 32;
+const EPTVPID_VPID_ALL: u64 = 1 << 42;
 const EPTVPID_INVEPT_ALL: u64 = 1 << 26;
 const EPTVPID_EPT2M: u64 = 1 << 16;
 
@@ -111,10 +113,10 @@ const VMX_VIRTUAL_APIC: u64 = 0x2012;
 const VMX_APIC_ACCESS: u64 = 0x2014;
 const VMX_POSTED_INTR_DESC: u64 = 0x2016; // posted-interrupt descriptor addr
 const VMX_POSTED_INTR_NV: u64 = 0x0002; // notification vector (16-bit)
-const GUEST_INTR_STATUS: u64 = 0x482; // RVI 7:0 / SVI 15:8 (needs vid)
-                                      // p4: pin-ctl bit 7 = process posted interrupts; secondary bit 9 =
-                                      // virtual-interrupt delivery. vm-entry refuses the pair without each
-                                      // other (and without apicv behind them), so both are probed together
+const GUEST_INTR_STATUS: u64 = 0x4820; // RVI 7:0 / SVI 15:8 (needs vid)
+                                       // p4: pin-ctl bit 7 = process posted interrupts; secondary bit 9 =
+                                       // virtual-interrupt delivery. vm-entry refuses the pair without each
+                                       // other (and without apicv behind them), so both are probed together
 const PIN_POSTED: u64 = 1 << 7;
 const PROC2_VID: u64 = 1 << 9;
 // the notification vector the cpu consumes in non-root instead of
@@ -123,11 +125,10 @@ const PI_VECTOR: u64 = 0xF0;
 // vAPIC register offsets (sdm 29.1): isr 0x100, irr 0x200, 32 bytes each
 const VAPIC_ISR: u64 = 0x100;
 const VAPIC_IRR: u64 = 0x200;
-// sdm table b-9 (32-bit control fields): 0x401e is the tpr threshold,
-// 0x4022 is secondary proc ctls — the pair 0x401c/0x401e would put proc2
-// into the tpr-threshold slot (reserved bits set -> vm-entry fails) and
-// leave secondary controls disabled entirely (no ept/urg/vid on real hw)
-const VMX_TPR_THRESHOLD: u64 = 0x401E;
+// sdm table b-9 (32-bit control fields): 0x401c is the tpr threshold,
+// 0x401e is secondary proc ctls (kvm: TPR_THRESHOLD 0x401c,
+// SECONDARY_VM_EXEC_CONTROL 0x401e)
+const VMX_TPR_THRESHOLD: u64 = 0x401C;
 const VM_EXIT_INSTRUCTION_LEN: u64 = 0x440C;
 // cr4 mask/shadow are natural-width control fields (0x6002/0x6006); the
 // 0x40xx slot aliases are 32-bit control fields — writing there clobbers
@@ -135,7 +136,7 @@ const VM_EXIT_INSTRUCTION_LEN: u64 = 0x440C;
 const VMX_CR4_GUEST_HOST_MASK: u64 = 0x6002;
 const VMX_CR4_READ_SHADOW: u64 = 0x6006;
 const VMX_EPTP: u64 = 0x201A;
-const VMX_PROC_CTLS2: u64 = 0x4022;
+const VMX_PROC_CTLS2: u64 = 0x401E;
 const GUEST_PHYSICAL_ADDR: u64 = 0x2400;
 const VMCS_LINK_PTR: u64 = 0x2800;
 const GUEST_DEBUGCTL: u64 = 0x2802;
@@ -164,6 +165,8 @@ const HOST_CR4: u64 = 0x6C04;
 const HOST_FS_BASE: u64 = 0x6C06;
 const HOST_GS_BASE: u64 = 0x6C08;
 const HOST_TR_BASE: u64 = 0x6C0A;
+const HOST_GDTR_BASE: u64 = 0x6C0C;
+const HOST_IDTR_BASE: u64 = 0x6C0E;
 const HOST_SYSENTER_ESP: u64 = 0x6C10;
 const HOST_SYSENTER_EIP: u64 = 0x6C12;
 const HOST_RSP: u64 = 0x6C14;
@@ -698,7 +701,10 @@ pub fn init() {
                     msr_armed = true;
                 }
                 let caps = unsafe { Msr::new(IA32_VMX_EPT_VPID_CAP).read() };
-                VPID_OK.store(caps & EPTVPID_VPID != 0, Ordering::Relaxed);
+                VPID_OK.store(
+                    caps & EPTVPID_VPID != 0 && caps & EPTVPID_VPID_ALL != 0,
+                    Ordering::Relaxed,
+                );
                 INVEPT_OK.store(caps & EPTVPID_INVEPT_ALL != 0, Ordering::Relaxed);
                 EPT2M_OK.store(caps & EPTVPID_EPT2M != 0, Ordering::Relaxed);
                 // p3: preemption timer — pin-ctl bit 6 must be allowed-1;
@@ -1167,14 +1173,19 @@ pub fn guest_create(pages: u64) -> i64 {
         );
     }
 
-    // map guest ram into the creator: flat window, rw, no exec
+    if let Some(f) = pi_desc {
+        tables.push(f); // freed by guest_destroy with the rest
+    }
+
+    // map guest ram into the creator: flat window, rw, no exec, BIT_9
     let mut mapped: u64 = 0;
     {
         let mut aspace = cur.proc.aspace.lock();
         let flags = PageTableFlags::PRESENT
             | PageTableFlags::WRITABLE
             | PageTableFlags::USER_ACCESSIBLE
-            | PageTableFlags::NO_EXECUTE;
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::BIT_9;
         for (i, rf) in ram.iter().enumerate() {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
                 GUEST_WINDOW + i as u64 * 0x1000,
@@ -1271,9 +1282,6 @@ pub fn guest_create(pages: u64) -> i64 {
         pending_irq: 0,
     };
     let exit_stack = Box::new(ExitStack([0; 4096]));
-    if let Some(f) = pi_desc {
-        tables.push(f); // freed by guest_destroy with the rest
-    }
     GUESTS.lock().push(Guest {
         id,
         owner: cur.proc.clone(),
@@ -1444,6 +1452,12 @@ fn setup_vmcs(
     w(HOST_FS_BASE, 0);
     w(HOST_GS_BASE, 0);
     w(HOST_TR_BASE, gdt::tss_base());
+    // gdtr/idtr are loaded from the vmcs on every exit with no automatic
+    // capture: a zeroed base would put the root-mode idt at phys 0
+    let ht = x86_64::instructions::tables::sgdt();
+    let hit = x86_64::instructions::tables::sidt();
+    w(HOST_GDTR_BASE, ht.base.as_u64());
+    w(HOST_IDTR_BASE, hit.base.as_u64());
     w(HOST_SYSENTER_ESP, 0);
     w(HOST_SYSENTER_EIP, 0);
     w(HOST_EFER, unsafe { Msr::new(0xC000_0080).read() });
@@ -1556,6 +1570,9 @@ pub fn guest_mode(handle: u64, mode: u64) -> i64 {
         return -1;
     }
     g.mode = 1;
+    // vmclear put the vmcs into clear launch state: the next entry must
+    // vmlaunch, vmresume would fail forever
+    g.launched = false;
     serial_println!("[vmx] guest {}: long mode armed", g.id);
     0
 }
@@ -1630,7 +1647,11 @@ pub fn vcpu_run(handle: u64, out_buf: u64) -> i64 {
     if !vmx_ready() {
         return -1;
     }
-    if out_buf & 7 != 0 || out_buf + EXIT_BUF_BYTES as u64 > 0x0000_8000_0000_0000 {
+    if out_buf & 7 != 0
+        || out_buf
+            .checked_add(EXIT_BUF_BYTES as u64)
+            .is_none_or(|end| end > 0x0000_8000_0000_0000)
+    {
         return -1;
     }
     let cur = match crate::sched::current() {
@@ -1855,7 +1876,8 @@ pub fn guest_map(handle: u64, count: u64) -> i64 {
         let flags = PageTableFlags::PRESENT
             | PageTableFlags::WRITABLE
             | PageTableFlags::USER_ACCESSIBLE
-            | PageTableFlags::NO_EXECUTE;
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::BIT_9;
         for (i, rf) in new_ram.iter().enumerate() {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
                 GUEST_WINDOW + (old_len as usize + i) as u64 * 0x1000,
@@ -1888,7 +1910,8 @@ pub fn guest_map(handle: u64, count: u64) -> i64 {
     // commit, then wire the ept: new cacheable translations appear below,
     // so the flush comes last
     g.ram.extend(new_ram);
-    g.tables.extend(new_pts);
+    g.tables
+        .splice(3 + old_npts as usize..3 + old_npts as usize, new_pts);
     let ept_pd = g.tables[2];
     unsafe {
         let pd_ptr = memory::phys_to_virt(ept_pd.start_address()).as_mut_ptr::<u64>();
@@ -2083,7 +2106,7 @@ pub fn guest_mmio_map(handle: u64, sid: u64, bar: u64) -> i64 {
             ept_write(g.tables[0], i4, f.start_address().as_u64() | EPT_TABLE);
             (f, f.start_address().as_u64())
         } else {
-            (frame_of(e4), e4)
+            (frame_of(e4), ept_read(frame_of(e4), i3))
         };
         let (pd_f, e2) = if e3 & 1 == 0 {
             let f = fresh.remove(0);
@@ -2091,7 +2114,7 @@ pub fn guest_mmio_map(handle: u64, sid: u64, bar: u64) -> i64 {
             ept_write(pdpt_f, i3, f.start_address().as_u64() | EPT_TABLE);
             (f, f.start_address().as_u64())
         } else {
-            (frame_of(e3), e3)
+            (frame_of(e3), ept_read(frame_of(e3), i2))
         };
         let pt_f = if e2 & 1 == 0 {
             let f = fresh.remove(0);

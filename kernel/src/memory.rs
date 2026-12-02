@@ -145,7 +145,7 @@ pub fn init(boot_info: &'static BootInfo) -> OffsetPageTable<'static> {
             VirtAddr::new(phys_offset),
         )
     };
-    init_bitmap(&boot_info.memory_map, phys_offset);
+    init_bitmap(&boot_info.memory_map);
     mapper
 }
 
@@ -159,7 +159,7 @@ pub fn init_pat() {
     serial_log("[pat] wb wt uc- uc wb wt uc- wc");
 }
 
-fn init_bitmap(map: &MemoryMap, phys_offset: u64) {
+fn init_bitmap(map: &MemoryMap) {
     // usable span covered by the bitmap
     let mut min_frame = u64::MAX;
     let mut max_frame = 0u64;
@@ -193,7 +193,6 @@ fn init_bitmap(map: &MemoryMap, phys_offset: u64) {
     // frames the bootloader/kernel already occupy are hidden behind boot page
     // tables: walk them and mark every referenced frame used. the physmap
     // subtree maps all of ram, so only its table frames are protected there.
-    let physmap_pml4 = (phys_offset / (512 * 1024 * 1024 * 1024u64)) as usize;
     unsafe {
         let root: &PageTable =
             &*(phys_to_virt(KERNEL_PML4.get().unwrap().start_address()).as_ptr());
@@ -203,8 +202,7 @@ fn init_bitmap(map: &MemoryMap, phys_offset: u64) {
             if !e.flags().contains(PageTableFlags::PRESENT) {
                 continue;
             }
-            let depth = if i == physmap_pml4 { 3 } else { 4 };
-            protect_subtree(&mut bm, e, depth);
+            protect_subtree(&mut bm, e, 3);
         }
     }
     *FRAMES.lock() = Some(bm);

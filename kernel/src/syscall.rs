@@ -88,8 +88,9 @@ pub fn init() {
     unsafe {
         let sce = Msr::new(EFER).read() | 1;
         Msr::new(EFER).write(sce);
-        // syscall: cs=kernel_code, ss=kernel_data; sysret: cs=+16 user_code, ss=+8 user_data
-        Msr::new(STAR).write(((gdt::KERNEL_DATA as u64) << 48) | ((gdt::KERNEL_CODE as u64) << 32));
+        // syscall: cs=kernel_code, ss=kernel_data; sysret: cs=star[63:48]
+        // (user_code), ss=+8 (user_data)
+        Msr::new(STAR).write(((gdt::USER_CODE as u64) << 48) | ((gdt::KERNEL_CODE as u64) << 32));
         Msr::new(LSTAR).write(paparaci_syscall_entry as unsafe extern "C" fn() as usize as u64);
         // clear tf/if/df/iopl/nt on entry
         Msr::new(SFMASK).write(0x7700);
