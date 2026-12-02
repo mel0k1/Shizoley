@@ -47,8 +47,14 @@ global_asm!(
         popq %rbp
         popq %rcx
         popq %r11
-        movq SAVED_USER_RSP(%rip), %rsp
-        sysretq
+        subq $40, %rsp
+        movq %rcx, 0(%rsp)
+        movq $0x23, 8(%rsp)
+        movq %r11, 16(%rsp)
+        movq SAVED_USER_RSP(%rip), %r11
+        movq %r11, 24(%rsp)
+        movq $0x1b, 32(%rsp)
+        iretq
 
     .section .bss, "aw", @nobits
     .p2align 4
