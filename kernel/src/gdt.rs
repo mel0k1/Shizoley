@@ -8,13 +8,11 @@ use x86_64::VirtAddr;
 
 pub const DOUBLE_FAULT_IST_INDEX: u16 = 0;
 
-// fixed layout: syscall enters at star[47:32] (cs, ss = +8); sysret loads
-// cs = star[63:48] exactly, ss = star[63:48]+8 — user code must sit right
-// before user data
+// fixed layout: sysret loads cs = star[63:48]+16, ss = star[63:48]+8
 pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
-pub const USER_CODE: u16 = 0x18;
-pub const USER_DATA: u16 = 0x20;
+pub const USER_DATA: u16 = 0x18;
+pub const USER_CODE: u16 = 0x20;
 // tss is the sixth entry (after null)
 pub const TSS_SEL: u16 = 0x28;
 
@@ -37,10 +35,10 @@ static GDT: Lazy<(GlobalDescriptorTable, [SegmentSelector; 5])> = Lazy::new(|| {
     let mut gdt = GlobalDescriptorTable::new();
     let kcode = gdt.append(Descriptor::kernel_code_segment());
     let kdata = gdt.append(Descriptor::kernel_data_segment());
-    let ucode = gdt.append(Descriptor::user_code_segment());
     let udata = gdt.append(Descriptor::user_data_segment());
+    let ucode = gdt.append(Descriptor::user_code_segment());
     let tss = gdt.append(Descriptor::tss_segment(&TSS));
-    (gdt, [kcode, kdata, ucode, udata, tss])
+    (gdt, [kcode, kdata, udata, ucode, tss])
 });
 
 pub fn init() {
