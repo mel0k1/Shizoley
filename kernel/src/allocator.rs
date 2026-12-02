@@ -1,23 +1,17 @@
+use crate::memory;
 use alloc::alloc::{GlobalAlloc, Layout};
 use spin::Mutex;
 use x86_64::structures::paging::mapper::MapToError;
 use x86_64::structures::paging::{Mapper, Page, PageTableFlags, Size4KiB};
 use x86_64::VirtAddr;
-
-use crate::memory;
-
-// higher half (pml4 slot 500): the kernel's own mappings must survive the
-// cr3 switch into user processes, whose low half starts empty
 pub const HEAP_START: u64 = 0xFFFF_FA00_0000_0000;
 pub const HEAP_SIZE: u64 = 1024 * 1024;
-
 pub struct BumpAllocator {
     heap_start: usize,
     heap_end: usize,
     next: usize,
     allocations: usize,
 }
-
 impl BumpAllocator {
     pub const fn new() -> Self {
         BumpAllocator {
@@ -27,13 +21,11 @@ impl BumpAllocator {
             allocations: 0,
         }
     }
-
     pub unsafe fn init(&mut self, heap_start: usize, heap_size: usize) {
         self.heap_start = heap_start;
         self.heap_end = heap_start + heap_size;
         self.next = heap_start;
     }
-
     fn alloc_layout(&mut self, layout: Layout) -> Result<*mut u8, ()> {
         if self.heap_start == 0 {
             return Err(());
@@ -51,22 +43,18 @@ impl BumpAllocator {
         Ok(alloc_start as *mut u8)
     }
 }
-
 fn align_up(addr: usize, align: usize) -> usize {
     (addr + align - 1) & !(align - 1)
 }
-
 pub struct Locked<A> {
     inner: Mutex<A>,
 }
-
 impl<A> Locked<A> {
     pub const fn new(inner: A) -> Self {
         Locked {
             inner: Mutex::new(inner),
         }
     }
-
     fn lock(&self) -> spin::MutexGuard<'_, A> {
         self.inner.lock()
     }

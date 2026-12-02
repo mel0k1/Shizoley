@@ -1,36 +1,24 @@
-// rtcd — hardware clock driver in ring 3: owns the CMOS RTC (ports
-// 0x70/0x71, reachable thanks to IOPL=3) and answers "time" requests
-// over the mailbox ipc with an HH:MM:SS string.
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
 #include <shizoley/types.hpp>
-
 using namespace shz;
-
 namespace {
-
 inline void outb(u16 port, u8 v) {
     asm volatile("out %0, %1" : : "a"(v), "Nd"(port));
 }
-
 inline u8 inb(u16 port) {
     u8 v;
     asm volatile("in %1, %0" : "=a"(v) : "Nd"(port));
     return v;
 }
-
 inline u8 cmos(u8 reg) {
     outb(0x70, reg);
     return inb(0x71);
 }
-
 u8 from_bcd(u8 v) {
     return static_cast<u8>((v & 0x0F) + (v >> 4) * 10);
 }
-
-// reads the time of day, waiting out the update-in-progress flag
 bool read_time(u8& h, u8& m, u8& s) {
-    // update in progress: status register A bit 7
     for (int i = 0; i < 100000 && (cmos(0x0A) & 0x80) != 0; ++i) {
     }
     if ((cmos(0x0A) & 0x80) != 0) {
@@ -39,7 +27,6 @@ bool read_time(u8& h, u8& m, u8& s) {
     s = cmos(0x00);
     m = cmos(0x02);
     h = cmos(0x04);
-    // status B bit 1: 24h mode; bit 2: binary (not BCD)
     u8 status_b = cmos(0x0B);
     if ((status_b & 0x04) == 0) {
         s = from_bcd(s);
@@ -51,15 +38,11 @@ bool read_time(u8& h, u8& m, u8& s) {
     }
     return true;
 }
-
 char hex1(u8 v) {
     return static_cast<char>('0' + v);
 }
-
 }
-
 namespace shz {
-
 int main() {
     u8 h = 0;
     u8 m = 0;
@@ -98,5 +81,4 @@ int main() {
                 static_cast<u64>(s), " -> ", static_cast<u64>(from));
     }
 }
-
 }

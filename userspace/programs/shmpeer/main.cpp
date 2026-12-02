@@ -1,21 +1,11 @@
-// shmpeer — the other side of the memory-object share: recv the delegated
-// token, map the kernel-owned frames read-only, verify the pattern with
-// plain loads (no syscall, no copy), unmap, ack. the producer's exit then
-// tears the object down: frames home, capabilities void.
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 using namespace shz;
-
 namespace {
-
 constexpr u64 PEER_VA = 0x11000000;
 constexpr u64 BYTES = 4 * 4096;
-
 }
-
 namespace shz {
-
 int main() {
     long prod = ps_find("shmdemo");
     if (prod < 0) {
@@ -54,5 +44,4 @@ int main() {
     send(static_cast<u64>(prod), ok3, sizeof(ok3));
     return 0;
 }
-
 }

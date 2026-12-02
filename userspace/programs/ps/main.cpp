@@ -1,11 +1,7 @@
-// ps — dumps the process table from SYS_PS(28)
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 using namespace shz;
-
 namespace shz {
-
 int main() {
     PsEntry t[64];
     long n = ps(t, 64);
@@ -20,6 +16,4 @@ int main() {
     }
     return 0;
 }
-
 }
-

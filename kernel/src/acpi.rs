@@ -1,28 +1,19 @@
 use alloc::vec::Vec;
-// acpi walk: rsdp scan (ebda + bios rom), rsdt/xsdt, dmar -> drhd unit bases.
-// everything below 4g so the mmio window reaches it
-
 const RSDP_SIG: &[u8; 8] = b"RSD PTR ";
-
 fn sum(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b))
 }
-
-// a 16-byte-aligned find in a mapped span
 fn scan(base_virt: usize, len: usize, hit: impl Fn(&[u8]) -> bool) -> Option<usize> {
     let buf = unsafe { core::slice::from_raw_parts(base_virt as *const u8, len) };
     ((0..len).step_by(16))
         .find(|&o| len - o >= 24 && hit(&buf[o..]))
         .map(|o| base_virt + o)
 }
-
 fn mapped(addr: u64, pages: u64) -> usize {
     crate::memory::map_mmio(addr, pages).as_u64() as usize
 }
-
-// returns the rsdp physical address
+// rsdp: ebda first, then the bios rom
 pub fn find_rsdp() -> Option<u64> {
-    // ebda segment from the bda at 0x40e (up to 1 kib)
     let bda = mapped(0x400, 1);
     let ebda_seg = unsafe { ((bda + 0xE) as *const u16).read_unaligned() } as u64;
     if ebda_seg != 0 {
@@ -34,22 +25,17 @@ pub fn find_rsdp() -> Option<u64> {
             }
         }
     }
-    // bios rom area
     let virt = mapped(0xE_0000, 32);
     scan(virt, 0x2_0000, |b| {
         b[..8] == *RSDP_SIG && sum(&b[..20]) == 0
     })
     .map(|a| ((a - virt) as u64) + 0xE_0000)
 }
-
-// a table's header: (virtual base, length); the checksum covers the
-// whole table, not just the header
 fn table_len(base_virt: usize) -> Option<usize> {
     let hdr = unsafe { core::slice::from_raw_parts(base_virt as *const u8, 36) };
     let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
     (36..=(1 << 20)).contains(&len).then_some(len)
 }
-
 fn table(base_virt: usize) -> Option<(usize, usize)> {
     let len = table_len(base_virt)?;
     let full = unsafe { core::slice::from_raw_parts(base_virt as *const u8, len) };
@@ -58,12 +44,9 @@ fn table(base_virt: usize) -> Option<(usize, usize)> {
     }
     Some((base_virt, len))
 }
-
 fn sig_at(base_virt: usize) -> [u8; 4] {
     unsafe { *(base_virt as *const [u8; 4]) }
 }
-
-// find an acpi table by signature through rsdt (u32 entries) or xsdt (u64)
 fn find_table(root_virt: usize, root_len: usize, wide: bool, sig: &[u8; 4]) -> Option<u64> {
     let entry_size = if wide { 8 } else { 4 };
     let n = (root_len - 36) / entry_size;
@@ -90,13 +73,9 @@ fn find_table(root_virt: usize, root_len: usize, wide: bool, sig: &[u8; 4]) -> O
     }
     None
 }
-
-// a remapping hardware unit from the dmar table
 pub struct Drhd {
     pub base: u64,
 }
-
-// dmar: body[0] = host address width, [1] = flags, then structures
 pub fn dmar_units() -> Vec<Drhd> {
     let mut out = Vec::new();
     let Some(rsdp_phys) = find_rsdp() else {
@@ -149,9 +128,6 @@ pub fn dmar_units() -> Vec<Drhd> {
     let Some((_, dmar_len)) = table(dv) else {
         return out;
     };
-    // structures walk: type u16 + length u16; drhd = flags(1) pad(1)
-    // seg(2) base(8). the body header is 12 bytes (haw, flags, 10 reserved
-    // — linux's acpi_table_dmar and qemu both put structures at 48)
     let mut off = 36 + 12;
     while off + 4 <= dmar_len {
         let stype = unsafe { ((dv + off) as *const u16).read_unaligned() };

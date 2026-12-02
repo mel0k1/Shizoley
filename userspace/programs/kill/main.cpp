@@ -1,11 +1,7 @@
-// kill(1): the target pid arrives as 8 LE bytes, SYS_KILL does the rest
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 using namespace shz;
-
 namespace shz {
-
 int main() {
     println("[kill] pid ", static_cast<u64>(getpid()), " waiting for a target");
     u8 req[8];
@@ -34,6 +30,4 @@ int main() {
         }
     }
 }
-
 }
-

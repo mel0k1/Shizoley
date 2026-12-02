@@ -1,17 +1,12 @@
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 namespace shz {
-
-// one write syscall per line keeps concurrent output on serial readable
 void shz_write(const char* s, u64 n) {
     syscall(Sys::write, reinterpret_cast<u64>(s), n);
 }
-
 void putc(char c) {
     syscall(Sys::putc, static_cast<u64>(static_cast<unsigned char>(c)));
 }
-
 void print(const char* s) {
     if (s == nullptr) {
         return;
@@ -22,7 +17,6 @@ void print(const char* s) {
     }
     shz_write(s, n);
 }
-
 void print(u64 v) {
     char buf[20];
     int i = 20;
@@ -35,7 +29,6 @@ void print(u64 v) {
     }
     shz_write(buf + i, static_cast<u64>(20 - i));
 }
-
 void print(i64 v) {
     if (v < 0) {
         putc('-');
@@ -44,5 +37,4 @@ void print(i64 v) {
         print(static_cast<u64>(v));
     }
 }
-
 }

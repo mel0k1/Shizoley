@@ -1,15 +1,8 @@
-// fsd — file system service in ring 3: walks the initrd mapping
-// (read-only at INITRD_BASE, size via syscall) and serves file contents
-// to clients over the mailbox ipc. every request message is a file name.
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
 #include <shizoley/types.hpp>
-
 using namespace shz;
-
 namespace {
-
-// ustar walker over the shared initrd mapping
 const u8* lookup(const char* name, u64* out_len) {
 #ifdef FSD_NO_WALK
     (void)name;
@@ -21,7 +14,7 @@ const u8* lookup(const char* name, u64* out_len) {
     u64 off = 0;
     while (off + 512 <= size) {
         if (img[off] == 0) {
-            break; // archive tail
+            break;
         }
         char namebuf[101];
         u32 nl = 0;
@@ -30,7 +23,6 @@ const u8* lookup(const char* name, u64* out_len) {
             ++nl;
         }
         namebuf[nl] = '\0';
-
         u64 fsize = 0;
         for (int i = 0; i < 11; ++i) {
             u8 c = img[off + 124 + i];
@@ -55,11 +47,8 @@ const u8* lookup(const char* name, u64* out_len) {
     }
     return nullptr;
 }
-
 }
-
 namespace shz {
-
 int main() {
     println("[fsd] pid ", static_cast<u64>(getpid()), " serving initrd at 0x20000000");
     char req[256];
@@ -92,5 +81,4 @@ int main() {
         }
     }
 }
-
 }

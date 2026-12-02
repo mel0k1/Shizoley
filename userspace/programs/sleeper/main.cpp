@@ -1,12 +1,7 @@
-// sleeper — two naps through the ring-3 timer daemon; init kills us in
-// the middle of the second one
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 using namespace shz;
-
 namespace shz {
-
 int main() {
     println("[sleeper] pid ", static_cast<u64>(getpid()), " napping 300ms");
     u64 t0 = ticks();
@@ -21,6 +16,4 @@ int main() {
     }
     return 0;
 }
-
 }
-

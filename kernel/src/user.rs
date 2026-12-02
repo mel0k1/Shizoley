@@ -1,21 +1,14 @@
+use crate::serial_println;
+use crate::{elf, gdt, initrd, ipc, memory, sched, task};
 use alloc::sync::Arc;
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::structures::paging::{Page, PageTableFlags};
 use x86_64::VirtAddr;
-
-use crate::serial_println;
-use crate::{elf, gdt, initrd, ipc, memory, sched, task};
-
 pub const USER_STACK_BASE: u64 = 0x1810_0000;
 pub const USER_STACK_TOP: u64 = 0x1820_0000;
-
-// every process sees the initrd read-only here: services (fsd) walk it from
-// ring 3; the frames are shared with the kernel image, no copies
 const INITRD_PAGES: u64 = (initrd::INITRD_SIZE as u64).div_ceil(0x1000);
-
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
-
 fn map_zeroed_range(
     aspace: &mut task::AddressSpace,
     base: u64,
@@ -28,8 +21,6 @@ fn map_zeroed_range(
     let last = Page::containing_address(VirtAddr::new(top - 1));
     for page in Page::range_inclusive(first, last) {
         let frame = memory::alloc_frame().ok_or("no frames")?;
-        // fresh process space: an existing mapping here is a bug, not a
-        // caller convenience — refuse instead of shipping foreign content
         let mapped = match aspace.map_user_page(page, frame, flags) {
             Ok(v) => v,
             Err(_) => {
@@ -47,18 +38,12 @@ fn map_zeroed_range(
     let _ = what;
     Ok(())
 }
-
-// share the kernel's initrd frames read-only into a fresh address space
 fn map_initrd(aspace: &mut task::AddressSpace) -> Result<(), &'static str> {
     use x86_64::structures::paging::{Mapper, OffsetPageTable};
-
-    // BIT_9 marks kernel-owned frames: teardown must not free them
     let flags = PageTableFlags::PRESENT
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE
         | PageTableFlags::BIT_9;
-    // the blob lives in the kernel image: resolve its physical frames via
-    // the boot page tables and map the same frames for the user
     let root = *memory::KERNEL_PML4.get().expect("kernel pml4");
     let kmapper = unsafe {
         OffsetPageTable::new(
@@ -79,11 +64,6 @@ fn map_initrd(aspace: &mut task::AddressSpace) -> Result<(), &'static str> {
     }
     Ok(())
 }
-
-// loads `name` from the initrd into a fresh process and queues its main
-// thread; each process gets its own CR3 and the standard user stack region.
-// every failure path tears the half-built address space down so no frames
-// leak into the void
 pub fn spawn_process(name: &str) -> Option<u64> {
     let image = initrd::lookup(name)?;
     let mut aspace = task::AddressSpace::new_user().ok()?;
@@ -95,7 +75,6 @@ pub fn spawn_process(name: &str) -> Option<u64> {
             return None;
         }
     };
-    // the image must not claim our own regions: stack window and initrd
     let stack_range = (USER_STACK_BASE, USER_STACK_TOP);
     let initrd_range = (
         initrd::INITRD_BASE,
@@ -119,7 +98,6 @@ pub fn spawn_process(name: &str) -> Option<u64> {
         aspace.teardown();
         return None;
     }
-
     let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
     let proc = Arc::new(task::Process::new(pid, name, aspace));
     ipc::register(&proc);
@@ -127,7 +105,6 @@ pub fn spawn_process(name: &str) -> Option<u64> {
         "main",
         proc,
         loaded.entry,
-        // 8 mod 16: _start behaves like a normal call frame
         VirtAddr::new(USER_STACK_TOP - 8),
         0,
     );
@@ -141,10 +118,8 @@ pub fn spawn_process(name: &str) -> Option<u64> {
     );
     Some(pid)
 }
-
-// iretq into ring 3; runs on the task's own kernel stack, user CR3 active;
-// the thread entry convention is: first argument (arg) arrives in rdi
 pub unsafe fn enter_ring3(entry: VirtAddr, stack_top: VirtAddr, arg: u64) -> ! {
+    // arg rides rdi, sysv-shaped
     let code = (gdt::USER_CODE | 3) as u64;
     let data = (gdt::USER_DATA | 3) as u64;
     asm!(

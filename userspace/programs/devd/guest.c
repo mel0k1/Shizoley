@@ -1,37 +1,10 @@
-// guest side of the driver-vm round: a real e1000 driver running in the
-// guest — tx AND rx. the nic dmas the descriptor rings straight out of
-// guest ram (gpa addresses, translated by the vt-d domain that mirrors
-// the guest ept), and the bar reads go through the ept uc leaf (emt 0) —
-// neither the rings nor the bar are cacheable by any guest pat trick.
-// interrupts: the monitor routes the nic's host vector into the guest
-// (guest_pi), the kernel posts it (pir on apicv, entry injection without),
-// and the idt handler here only drains the rx ring into a small packet
-// queue — the main loop does all the protocol work. the stack is a full
-// client round, no host pinger needed: arp resolve for the gateway, icmp
-// echo to it, then a REAL tcp client (10.0.2.100:7, qemu user-net echo
-// via guestfwd cmd:cat): syn_sent/established/fin_wait_1/fin_wait_2/
-// time_wait state machine, rto retransmissions with exponential backoff,
-// mss from the syn-ack options, echo bytes verified. on top the guest
-// serves a udp echo on port 4242 (hostfwd'ed on kvm: the host sends to
-// 127.0.0.1:4242 and the guest answers) — nr 9 reports it. the wire twin
-// of this tcp lives in kernel tcp.rs and is tcg-verified in the host
-// smoke; the first syn and the first data segment go out once with a bad
-// checksum (slirp drops those) so the rto engine proves itself: rtx
-// syn 1 data 1 fin 0, every run. results travel to the monitor over
-// vmcall: nr 2 = the status read, nr 3 = the tx report, nr 4 = ready
-// with the mac, nr 5 = link status, nr 6 = an rx packet report, nr 7 =
-// the arp resolve, nr 8 = the ping echo reply, nr 9 = the udp echo
-// (rsi = payload bytes, rdx = sender ip<<32 | sender port), nr 10 = tcp
-// connect, nr 11 = all data acked, nr 12 = an rto retransmission,
-// nr 13 = the echo verdict, nr 14 = closed.
+/* vmcall reports: 2 status, 3 tx, 6 rx, 7 arp, 8 ping, 9 udp, 13 echo verdict */
 typedef unsigned long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;
 typedef unsigned char u8;
-
 #define BAR 0xFEBC0000UL
 #define REG(off) (*(volatile u32 *)(BAR + (off)))
-
 #define CTRL 0x0000
 #define STATUS 0x0008
 #define ICR 0x00C0
@@ -51,7 +24,6 @@ typedef unsigned char u8;
 #define TDT 0x3818
 #define RAL 0x5400
 #define RAH 0x5404
-
 #define RXRING 0x10000UL
 #define RXBUF 0x11000UL
 #define TXRING 0x32000UL
@@ -62,22 +34,18 @@ typedef unsigned char u8;
 #define IDT 0x7000UL
 #define VEC 0xC008UL
 #define NUDGE 0x22
-
-#define OUR_IP 0x6302000AUL    /* 10.0.2.99, wire order */
-#define GW_IP 0x0202000AUL     /* 10.0.2.2, wire order */
-#define SERVER_IP 0x6402000AUL /* 10.0.2.100, wire order */
+#define OUR_IP 0x6302000AUL
+#define GW_IP 0x0202000AUL
+#define SERVER_IP 0x6402000AUL
 #define SERVER_PORT 7
-#define OUR_PORT 0xC350 /* 50000 */
-#define ECHO_PORT 4242  /* the udp echo service */
-
-/* guest ram beyond the rings: tcp workspace (grown pages) */
-#define SENDQ 0x36000UL /* 4096 bytes of payload the echo must return */
-#define RECVQ 0x37000UL /* 4096 bytes of echoed payload */
-#define PKTQ 0x38000UL  /* 4 slots x 2048: isr -> main loop frames */
+#define OUR_PORT 0xC350
+#define ECHO_PORT 4242
+#define SENDQ 0x36000UL
+#define RECVQ 0x37000UL
+#define PKTQ 0x38000UL
 #define PKTS 4
 #define SEND_TOTAL 4096
 #define RECV_TOTAL 4096
-
 #define T_CLOSED 0
 #define T_SYN_SENT 1
 #define T_EST 2
@@ -85,26 +53,21 @@ typedef unsigned char u8;
 #define T_FW2 4
 #define T_TW 5
 #define T_DONE 6
-
 #define FL_FIN 0x01
 #define FL_SYN 0x02
 #define FL_RST 0x04
 #define FL_ACK 0x10
-
 #define E_NONE 0
 #define E_RST 1
 #define E_TIMEOUT 2
-
 static inline u64 hyper3(u64 nr, u64 a1, u64 a2) {
     u64 r;
     asm volatile("vmcall" : "=a"(r) : "a"(nr), "S"(a1), "d"(a2) : "memory");
     return r;
 }
-
 static inline void hyper(u64 nr, u64 a1, u64 a2) {
     hyper3(nr, a1, a2);
 }
-
 extern void nic_isr(void);
 extern void nudge_isr(void);
 __asm__(".text\n"
@@ -152,9 +115,8 @@ __asm__(".text\n"
         "    pop %rcx\n"
         "    pop %rax\n"
         "    iretq\n");
-
 static volatile u32 irq_count;
-static volatile u32 jiffies; /* advanced by the monitor's nudge vector only */
+static volatile u32 jiffies;
 static u32 rx_cursor;
 static u32 tx_slot;
 static u16 ip_id;
@@ -167,14 +129,12 @@ static volatile u32 pkq_tail;
 static volatile u32 pkq_len[PKTS];
 static u32 pkq_drop;
 static u32 ping_replied;
-
 static void idt_set(u64 v, u64 handler) {
     volatile u64 *e = (volatile u64 *)(IDT + v * 16);
     e[0] = (handler & 0xFFFF) | (0x8UL << 16) | (0x8EUL << 40) |
            ((handler & 0xFFFF0000UL) << 32);
     e[1] = handler >> 32;
 }
-
 static void lidt(void) {
     struct {
         u16 limit;
@@ -182,36 +142,28 @@ static void lidt(void) {
     } __attribute__((packed)) idtr = {4096, IDT};
     asm volatile("lidt %0" : : "m"(idtr));
 }
-
 static u16 be16(volatile const u8 *p) {
     return (u16)((p[0] << 8) | p[1]);
 }
-
 static u32 be32(volatile const u8 *p) {
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
-
 static void put16(volatile u8 *p, u16 v) {
     p[0] = (u8)(v >> 8);
     p[1] = (u8)v;
 }
-
 static void put32(volatile u8 *p, u32 v) {
     p[0] = (u8)(v >> 24);
     p[1] = (u8)(v >> 16);
     p[2] = (u8)(v >> 8);
     p[3] = (u8)v;
 }
-
 static u16 load16(const u8 *p) {
     return (u16)((p[0] << 8) | p[1]);
 }
-
 static u32 load32(const u8 *p) {
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
-
-/* internet checksum over a wire-order span */
 static u16 cksum(volatile const u8 *p, u32 n) {
     u32 sum = 0;
     u32 i = 0;
@@ -227,8 +179,6 @@ static u16 cksum(volatile const u8 *p, u32 n) {
     }
     return (u16)~sum;
 }
-
-/* checksum with a pseudo-header (src, dst, proto, len) over a span */
 static u16 pseudo_cksum(const u8 *seg, u32 len, u32 src_ip, u32 dst_ip,
                         u32 proto) {
     u32 sum = (src_ip >> 16) + (src_ip & 0xFFFF) + (dst_ip >> 16) +
@@ -246,8 +196,6 @@ static u16 pseudo_cksum(const u8 *seg, u32 len, u32 src_ip, u32 dst_ip,
     }
     return (u16)~sum;
 }
-
-/* post an already-built frame into the next tx slot and wait it out */
 static void tx_frame(const u8 *f, u16 len) {
     volatile u8 *d = (volatile u8 *)(TXRING + (u64)tx_slot * 16);
     volatile u8 *b = (volatile u8 *)(TXBUF + (u64)tx_slot * BUFSZ);
@@ -263,7 +211,7 @@ static void tx_frame(const u8 *f, u16 len) {
     d[8] = (u8)(len & 0xFF);
     d[9] = (u8)(len >> 8);
     d[10] = 0;
-    d[11] = 0x0B; /* eop | ifcs | rs */
+    d[11] = 0x0B;
     d[12] = 0;
     d[13] = 0;
     d[14] = 0;
@@ -276,8 +224,6 @@ static void tx_frame(const u8 *f, u16 len) {
     }
     tx_slot = (tx_slot + 1) % NTX;
 }
-
-/* ip+eth wrap for a ready-made tcp segment */
 static void tx_tcp(const u8 *seg, u16 seg_len) {
     u8 f[1536];
     u16 total = (u16)(34 + seg_len);
@@ -299,8 +245,6 @@ static void tx_tcp(const u8 *seg, u16 seg_len) {
     }
     tx_frame(f, total);
 }
-
-/* arp request: who has the gateway */
 static void arp_request_send(void) {
     u8 f[42];
     for (int i = 0; i < 42; ++i) {
@@ -321,8 +265,6 @@ static void arp_request_send(void) {
     put32(f + 38, GW_IP);
     tx_frame(f, 42);
 }
-
-/* icmp echo request to the gateway */
 static void ping_send(u16 seq) {
     u8 f[63];
     for (int i = 0; i < 63; ++i) {
@@ -340,7 +282,7 @@ static void ping_send(u16 seq) {
     f[23] = 1;
     put32(f + 26, OUR_IP);
     put32(f + 30, GW_IP);
-    f[34] = 8; /* echo request */
+    f[34] = 8;
     f[36] = 0;
     f[37] = 2;
     put16(f + 38, seq);
@@ -352,8 +294,6 @@ static void ping_send(u16 seq) {
     put16(f + 36, cksum(f + 34, 29));
     tx_frame(f, 63);
 }
-
-/* answer an arp request for our address (the gateway probing us) */
 static void do_arp_request(volatile const u8 *pkt) {
     if (be16(pkt + 20) != 1 || be32(pkt + 38) != OUR_IP) {
         return;
@@ -378,8 +318,6 @@ static void do_arp_request(volatile const u8 *pkt) {
     put32(f + 38, be32(pkt + 28));
     tx_frame(f, 42);
 }
-
-/* answer an icmp echo request aimed at us */
 static void do_icmp_request(volatile const u8 *pkt, u16 len) {
     u32 ihl = (u32)(pkt[14] & 0xF) * 4;
     if (pkt[23] != 1 || len < 14 + ihl + 8) {
@@ -419,8 +357,6 @@ static void do_icmp_request(volatile const u8 *pkt, u16 len) {
     tx_frame(f, n);
     hyper(8, be16(ic + 6), 1);
 }
-
-/* udp echo service on 4242: the datagram comes back with swapped ports */
 static void do_udp_echo(volatile const u8 *pkt, u16 len) {
     u32 ihl = (u32)(pkt[14] & 0xF) * 4;
     if (len < 14 + ihl + 8) {
@@ -430,18 +366,19 @@ static void do_udp_echo(volatile const u8 *pkt, u16 len) {
     u16 ulen = be16(u + 4);
     u16 sport = be16(u);
     u16 dport = be16(u + 2);
+// 1600 - 34: the echo must fit
     if (dport != ECHO_PORT || ulen < 8 || ulen > 1566 ||
         14u + ihl + ulen > (u32)len) {
         return;
     }
-    u32 dst_ip = be32(pkt + 26); /* the sender's address, wire order */
+    u32 dst_ip = be32(pkt + 26);
     u8 f[1600];
     u32 n = 14u + 20u + ulen;
     for (u32 i = 0; i < n; ++i) {
         f[i] = 0;
     }
     for (int i = 0; i < 6; ++i) {
-        f[i] = pkt[6 + i]; /* dst = sender mac */
+        f[i] = pkt[6 + i];
         f[6 + i] = ((volatile const u8 *)&our_mac)[i];
     }
     put16(f + 12, 0x0800);
@@ -464,9 +401,6 @@ static void do_udp_echo(volatile const u8 *pkt, u16 len) {
     tx_frame(f, (u16)n);
     hyper(9, ulen - 8, ((u64)dst_ip << 32) | sport);
 }
-
-/* ---- the tcp client: the c twin of kernel tcp.rs ---- */
-
 static u8 tstate;
 static u8 terr;
 static u32 iss;
@@ -495,15 +429,11 @@ static u8 echo_ok;
 static u8 established_seen;
 static volatile u8 *SEND = (volatile u8 *)SENDQ;
 static volatile u8 *RECV = (volatile u8 *)RECVQ;
-
 static const char banner[] =
     "shizoley tcp: rto retransmit + state machine + full close ";
-
 static u32 min_u32(u32 a, u32 b) {
     return a < b ? a : b;
 }
-
-/* build a tcp segment into seg; returns its length */
 static u32 seg_build(u8 *seg, u32 seq, u32 ack, u8 flags, u32 off, u32 len,
                      u32 with_mss, u32 corrupt) {
     u32 hdr = with_mss ? 24 : 20;
@@ -527,12 +457,11 @@ static u32 seg_build(u8 *seg, u32 seq, u32 ack, u8 flags, u32 off, u32 len,
     u32 n = hdr + len;
     u16 c = pseudo_cksum(seg, n, OUR_IP, SERVER_IP, 6);
     if (corrupt) {
-        c = (u16)(c ^ 0xFFFF); /* the one-shot loss demo: slirp drops this */
+        c = (u16)(c ^ 0xFFFF);
     }
     put16(seg + 16, c);
     return n;
 }
-
 static void conn_start(u32 now) {
     for (u32 i = 0; i < SEND_TOTAL; ++i) {
         SEND[i] = (u8)banner[i % (sizeof(banner) - 1)];
@@ -549,7 +478,7 @@ static void conn_start(u32 now) {
     recv_len = 0;
     peer_mss = 536;
     peer_win = 0;
-    rto = 1; /* one nudge period (~300 ms) */
+    rto = 1;
     rto_dead = now + rto;
     tw_dead = 0;
     rtx_syn = 0;
@@ -569,8 +498,6 @@ static void conn_start(u32 now) {
     snd_nxt = iss + 1;
     tx_tcp(seg, (u16)n);
 }
-
-/* the next fresh data segment while the two-segment flight allows */
 static u32 conn_pump(u8 *seg) {
     if (tstate != T_EST || next_off >= SEND_TOTAL || fin_sent) {
         return 0;
@@ -588,7 +515,6 @@ static u32 conn_pump(u8 *seg) {
     seg0_built = 1;
     return seg_build(seg, iss + 1 + off, rcv_nxt, FL_ACK, off, len, 0, corrupt);
 }
-
 static u32 conn_close(u32 now, u8 *seg) {
     fin_seq = snd_nxt;
     snd_nxt += 1;
@@ -598,7 +524,6 @@ static u32 conn_close(u32 now, u8 *seg) {
     rto_dead = now + rto;
     return seg_build(seg, fin_seq, rcv_nxt, FL_FIN | FL_ACK, 0, 0, 0, 0);
 }
-
 static u32 conn_rto_due(u32 now) {
     if (now < rto_dead) {
         return 0;
@@ -614,8 +539,6 @@ static u32 conn_rto_due(u32 now) {
     }
     return 0;
 }
-
-/* rebuild the oldest unacked thing; 0 = gave up (terr set) */
 static u32 conn_retransmit(u32 now, u8 *seg) {
     rto = rto * 2;
     rto_dead = now + rto;
@@ -650,7 +573,6 @@ static u32 conn_retransmit(u32 now, u8 *seg) {
     }
     return 0;
 }
-
 static void verify_echo(void) {
     for (u32 i = 0; i < recv_len; ++i) {
         if (RECV[i] != SEND[i]) {
@@ -661,8 +583,6 @@ static void verify_echo(void) {
     }
     echo_ok = (recv_len == SEND_TOTAL);
 }
-
-/* feed one received frame (eth+ip+tcp) */
 static void conn_input(const u8 *f, u32 flen, u32 now, u8 *seg) {
     if (flen < 54 || load16(f + 12) != 0x0800) {
         return;
@@ -712,6 +632,7 @@ static void conn_input(const u8 *f, u32 flen, u32 now, u8 *seg) {
                 u32 l = f[i + 1] ? f[i + 1] : 1;
                 if (kind == 2 && l == 4 && i + 3 < th + doff) {
                     u32 m = load16(f + i + 2);
+// seg buffers assume 1460
                     peer_mss = m > 1460 ? 1460 : (m > 64 ? m : 64);
                 }
                 i += l;
@@ -756,7 +677,7 @@ static void conn_input(const u8 *f, u32 flen, u32 now, u8 *seg) {
                 rcv_nxt = end;
                 respond = 1;
             } else {
-                respond = 1; /* old tail or gap: re-ack, they go back */
+                respond = 1;
             }
         }
         if (flags & FL_FIN) {
@@ -782,14 +703,11 @@ static void conn_input(const u8 *f, u32 flen, u32 now, u8 *seg) {
         tx_tcp(seg, (u16)n);
     }
 }
-
 static void conn_tick(u32 now) {
     if (tstate == T_TW && now >= tw_dead) {
         tstate = T_DONE;
     }
 }
-
-/* the tcp engine run once per main-loop pass */
 static void tcp_engine(u8 *seg) {
     u32 now = jiffies;
     u32 n = conn_pump(seg);
@@ -811,9 +729,6 @@ static void tcp_engine(u8 *seg) {
     }
     conn_tick(now);
 }
-
-/* ---- frame processing (main-loop half) ---- */
-
 static void process_frame(volatile const u8 *pkt, u16 len, u8 *seg) {
     u16 et = be16(pkt + 12);
     if (et == 0x0800) {
@@ -842,7 +757,6 @@ static void process_frame(volatile const u8 *pkt, u16 len, u8 *seg) {
     if (pkt[23] == 1) {
         volatile const u8 *ic = pkt + 14 + ihl;
         if (ic[0] == 0 && be32(pkt + 26) == GW_IP) {
-            /* the reply to our own ping */
             ping_replied = 1;
             hyper(8, be16(ic + 6), 0);
             return;
@@ -866,9 +780,6 @@ static void process_frame(volatile const u8 *pkt, u16 len, u8 *seg) {
         conn_input(f, n, jiffies, seg);
     }
 }
-
-/* the idt body: bump the timer clock on nudges, deassert the level line,
- * then drain everything the nic filled into the packet queue */
 void irq_body(u32 is_nudge) {
     if (is_nudge) {
         jiffies += 1;
@@ -880,16 +791,16 @@ void irq_body(u32 is_nudge) {
         lsc_seen = 1;
     }
     if (!(icr & 0x90)) {
-        return; /* rxt0 | rxdmt0 */
+        return;
     }
     for (int n = 0; n < NRX; ++n) {
         volatile u8 *d = (volatile u8 *)(RXRING + (u64)rx_cursor * 16);
         u8 st = d[12];
         if (!(st & 1)) {
-            break; /* dd clear: nothing more filled */
+            break;
         }
         u16 len = (u16)(d[8] | (d[9] << 8));
-        if (st & 2 && len >= 34 && len <= BUFSZ) { /* eop, sane size */
+        if (st & 2 && len >= 34 && len <= BUFSZ) {
             volatile u8 *slot =
                 (volatile u8 *)(PKTQ + (u64)pkq_head * BUFSZ);
             volatile const u8 *pkt =
@@ -901,54 +812,43 @@ void irq_body(u32 is_nudge) {
                 pkq_len[pkq_head] = len;
                 pkq_head = (pkq_head + 1) % PKTS;
             } else {
-                pkq_drop += 1; /* tcp retransmission will cover it */
+                pkq_drop += 1;
             }
         }
-        d[12] = 0; /* hand the descriptor back */
+        d[12] = 0;
         REG(RDT) = rx_cursor;
         rx_cursor = (rx_cursor + 1) % NRX;
     }
 }
-
-/* main-loop phases: arp resolve, ping, tcp, serve */
 #define P_ARP 0
 #define P_PING 1
 #define P_TCP 2
 #define P_SERVE 3
-
 void guest_main(void) {
     u32 status = REG(STATUS);
     hyper(2, status, 8);
     u64 vec = *(volatile u64 *)VEC;
-
-    /* mac: the device's reset value (qemu loads it from the netdev);
-     * ral/rah must be armed with the valid bit (31) — without it the
-     * unicast filter drops every reply addressed to us */
     u32 ral = REG(RAL);
     u32 rah = REG(RAH) & 0xFFFF;
     our_mac = (u64)ral | ((u64)rah << 32);
     if (!our_mac) {
-        our_mac = 0x563412005452UL; /* 52:54:00:12:34:56 */
+        our_mac = 0x563412005452UL;
     }
     REG(RAL) = (u32)our_mac;
     REG(RAH) = (u32)(our_mac >> 32) | 0x80000000u;
-
-    REG(CTRL) = 0x40;         // slu
-    REG(TDBAL) = (u32)TXRING; // ring in guest ram: the nic's dma reaches it
-                              // only through the guest's vt-d domain
+    REG(CTRL) = 0x40;
+    REG(TDBAL) = (u32)TXRING;
     REG(TDBAH) = 0;
     REG(TDLEN) = NTX * 16;
     REG(TDH) = 0;
     REG(TDT) = 0;
-    REG(TCTL) = 0x00040F0AUL; // en | psp | ct | cold
-
+    REG(TCTL) = 0x00040F0AUL;
     volatile u8 *desc = (volatile u8 *)TXRING;
     u8 *pkt = (u8 *)TXBUF;
     for (int i = 0; i < 64; ++i) {
         pkt[i] = (u8)i;
     }
-
-    desc[0] = (u8)(TXBUF & 0xFF); // buffer addr, little-endian gpa
+    desc[0] = (u8)(TXBUF & 0xFF);
     desc[1] = (u8)((TXBUF >> 8) & 0xFF);
     desc[2] = (u8)((TXBUF >> 16) & 0xFF);
     desc[3] = (u8)((TXBUF >> 24) & 0xFF);
@@ -956,26 +856,25 @@ void guest_main(void) {
     desc[5] = 0;
     desc[6] = 0;
     desc[7] = 0;
-    desc[8] = 64 & 0xFF; // length
+    desc[8] = 64 & 0xFF;
     desc[9] = (64 >> 8) & 0xFF;
-    desc[10] = 0;    // cso
-    desc[11] = 0x0B; // eop | ifcs | rs
-    desc[12] = 0;    // status: the nic sets dd (bit 0) over dma
-    desc[13] = 0;    // errors
+    desc[10] = 0;
+    desc[11] = 0x0B;
+    desc[12] = 0;
+    desc[13] = 0;
     desc[14] = 0;
     desc[15] = 0;
-
     REG(IMC) = ~0u;
-    REG(ICR) = 0xFFFFFFFFu; // stale causes out
+    REG(ICR) = 0xFFFFFFFFu;
     u32 irq = 0;
     if (vec) {
         idt_set(vec, (u64)nic_isr);
-        idt_set(NUDGE, (u64)nudge_isr); /* the monitor's wake + clock */
+        idt_set(NUDGE, (u64)nudge_isr);
         lidt();
         asm volatile("sti");
-        REG(IMS) = 1; // txdw: the completion interrupt
+        REG(IMS) = 1;
     }
-    REG(TDT) = 1; // kick
+    REG(TDT) = 1;
     if (vec) {
         for (long spin = 0; spin < 8000000; ++spin) {
             irq = irq_count;
@@ -985,7 +884,7 @@ void guest_main(void) {
         }
     } else {
         for (long spin = 0; spin < 8000000; ++spin) {
-            if (desc[12] & 1) { // no routed vector: poll dd
+            if (desc[12] & 1) {
                 break;
             }
         }
@@ -994,13 +893,10 @@ void guest_main(void) {
     u32 tdh = REG(TDH);
     u32 icr = REG(ICR);
     REG(IMC) = ~0u;
-    REG(ICR) = 0xFFFFFFFFu; // the tx causes out
+    REG(ICR) = 0xFFFFFFFFu;
     u64 rep = (u64)irq | ((u64)dd << 8) | ((u64)tdh << 16) |
               ((u64)(icr & 0xFFFF) << 24);
     hyper(3, rep, 64);
-
-    /* rx: 64 legacy descriptors of 2048-byte buffers, rdt = 63 hands the
-     * whole ring to the nic; rctl.en is bit 1 (0x8012 = en|mpe|bam) */
     for (u32 i = 0; i < NRX; ++i) {
         volatile u64 *d = (volatile u64 *)(RXRING + (u64)i * 16);
         d[0] = RXBUF + (u64)i * BUFSZ;
@@ -1011,12 +907,9 @@ void guest_main(void) {
     REG(RDLEN) = NRX * 16;
     REG(RDH) = 0;
     REG(RDT) = NRX - 1;
-    REG(RCTL) = 0x8012;                        // en (bit 1!) | mpe | bam, 2048 buffers
-    REG(IMS) = (1 << 7) | (1 << 4) | (1 << 2); // rxt0 | rxdmt0 | lsc
+    REG(RCTL) = 0x8012;
+    REG(IMS) = (1 << 7) | (1 << 4) | (1 << 2);
     hyper(4, our_mac & 0xFFFFFFFF, our_mac >> 32);
-
-    /* the client round: everything is driven by the main loop, packets
-     * land via the routed vector, the clock via the monitor's nudges */
     u32 phase = P_ARP;
     u32 phase_at = jiffies;
     u32 ping_seq = 1;
@@ -1046,7 +939,7 @@ void guest_main(void) {
                 phase = P_PING;
                 phase_at = jiffies;
             } else if (jiffies - phase_at > 10) {
-                arp_sent = 0; /* re-arm, the gateway may be slow */
+                arp_sent = 0;
                 phase_at = jiffies;
             }
         } else if (phase == P_PING) {

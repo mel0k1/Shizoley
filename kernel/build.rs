@@ -2,26 +2,19 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-// builds every userspace program (programs/<name>/main.cpp) with the host
-// g++ against the shz runtime, packs the static elfs into a ustar archive
-// the kernel embeds and walks as its initrd
 fn main() {
+    // programs/* compiled with the host g++ and packed into a ustar initrd
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let usr = manifest.parent().unwrap().join("userspace");
     let inc = usr.join("include");
     let src = usr.join("src");
     let programs = usr.join("programs");
-
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed={}", programs.display());
     println!("cargo:rerun-if-changed={}", usr.join("link.ld").display());
-
     let cxx = env::var("CXX").unwrap_or_else(|_| "g++".into());
     let cc = env::var("CC").unwrap_or_else(|_| "gcc".into());
-
-    // shared shz runtime objects
     let mut runtime = Vec::new();
     for (i, unit) in ["syscall.cpp", "io.cpp", "eq.cpp", "start.cpp"]
         .iter()
@@ -34,8 +27,6 @@ fn main() {
             &out.join(format!("r{}.o", i)),
         ));
     }
-
-    // one static elf per programs/<name>/main.cpp
     let mut progs: Vec<PathBuf> = fs::read_dir(&programs)
         .unwrap_or_else(|e| panic!("kernel build: cannot read programs dir: {e}"))
         .filter_map(|e| e.ok())
@@ -43,11 +34,6 @@ fn main() {
         .filter(|p| p.join("main.cpp").exists())
         .collect();
     progs.sort();
-
-    // programs can ship a guest image (devd): guest.c compiles freestanding
-    // to raw bytes pinned at its load address, a generated header feeds the
-    // monitor so it copies the image into guest ram; must run before the
-    // program compilation (devd/main.cpp includes the generated header)
     let guest_hdr = out.join("guest_blob.h");
     let mut guest_built = false;
     for prog in progs.iter() {
@@ -84,9 +70,6 @@ fn main() {
             panic!("kernel build: guest image of '{name}' failed");
         }
         let gbin = out.join(format!("guest_{name}.bin"));
-        // an explicit layout: empty .data/.bss (some gccs emit them even
-        // when unused) would otherwise pull the default script's data
-        // segment in and stretch the raw blob out to megabytes
         let gld = out.join("guest.ld");
         fs::write(
             &gld,
@@ -122,7 +105,6 @@ fn main() {
     if !guest_built {
         fs::write(&guest_hdr, "// no guest image in this build\n").unwrap();
     }
-
     let mut images: Vec<(String, Vec<u8>)> = Vec::new();
     for prog in &progs {
         let name = prog.file_name().unwrap().to_string_lossy().to_string();
@@ -144,12 +126,9 @@ fn main() {
         }
         images.push((name, fs::read(&elf).expect("kernel build: elf read failed")));
     }
-
     if images.is_empty() {
         panic!("kernel build: no userspace programs found");
     }
-
-    // plain data files from userspace/rootfs ride along as initrd entries
     let rootfs = usr.join("rootfs");
     println!("cargo:rerun-if-changed={}", rootfs.display());
     if let Ok(files) = fs::read_dir(&rootfs) {
@@ -167,8 +146,6 @@ fn main() {
             ));
         }
     }
-
-    // ustar archive: 512-byte header + data + padding per file, zero tail
     let mut tar: Vec<u8> = Vec::new();
     for (name, data) in &images {
         tar.extend_from_slice(&tar_header(name, data.len()));
@@ -178,15 +155,12 @@ fn main() {
     }
     tar.extend_from_slice(&[0u8; 1024]);
     fs::write(out.join("initrd.tar"), &tar).expect("kernel build: initrd write failed");
-    // the kernel embeds the blob page-aligned (it maps it straight into
-    // user space), so the length has to be known at compile time
     fs::write(
         out.join("initrd_len.rs"),
         format!("pub const INITRD_LEN: usize = {};\n", tar.len()),
     )
     .expect("kernel build: initrd_len write failed");
 }
-
 fn compile(cxx: &str, inc: &Path, unit: &Path, obj: &Path) -> PathBuf {
     let status = Command::new(cxx)
         .args([
@@ -218,8 +192,6 @@ fn compile(cxx: &str, inc: &Path, unit: &Path, obj: &Path) -> PathBuf {
     }
     obj.to_path_buf()
 }
-
-// posix ustar header with a correct checksum so standard tools can read it too
 fn tar_header(name: &str, size: usize) -> [u8; 512] {
     let mut h = [0u8; 512];
     h[..name.len()].copy_from_slice(name.as_bytes());

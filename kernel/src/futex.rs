@@ -1,37 +1,18 @@
+use crate::task::{Task, TaskState, USER_LIMIT};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-
-use crate::task::{Task, TaskState, USER_LIMIT};
-
-// futex over the doorbell: threads of one process sleep on a u32 word in
-// their own memory and wake each other without a server in the middle.
-// the park/wake machinery is exactly the eq doorbell's (Blocked task in a
-// wait bucket, switch_away_parked, wake_parked) — the bucket key is
-// (pid, uaddr) since the lower half of the address space is private to
-// the process and its threads share it.
-//
-// wait is check-and-park under irq-off: the value read and the queue
-// push are one atomic section against wakers, so a wake that lands after
-// the value matched cannot be lost. a mismatched value returns 1 without
-// sleeping (linux -EAGAIN shape); a wake returns how many threads it
-// released.
-
 struct Bucket {
     pid: u64,
     uaddr: u64,
     waiters: Vec<Arc<Task>>,
 }
-
 static BUCKETS: Mutex<Vec<Bucket>> = Mutex::new(Vec::new());
-
 fn key_ok(uaddr: u64) -> bool {
     uaddr >= 0x1000 && uaddr & 3 == 0 && uaddr + 4 <= USER_LIMIT
 }
-
-// futex_wait(uaddr, expected): 0 = slept and woke, 1 = value mismatch
-// (no sleep), -1 = bad address or nowhere to switch to
+// check and park under irq-off: no lost wakeup
 pub fn wait(uaddr: u64, expected: u32) -> i64 {
     if !key_ok(uaddr) {
         return -1;
@@ -68,7 +49,6 @@ pub fn wait(uaddr: u64, expected: u32) -> i64 {
         if crate::sched::switch_away_parked() {
             0
         } else {
-            // nothing else to run: stay runnable, the word may still match
             cur.inner().state = TaskState::Running;
             let mut buckets = BUCKETS.lock();
             if let Some(pos) = buckets
@@ -84,9 +64,6 @@ pub fn wait(uaddr: u64, expected: u32) -> i64 {
         }
     })
 }
-
-// futex_wake(uaddr, n): release up to n waiters of THIS process on the
-// word; returns how many woke
 pub fn wake(uaddr: u64, n: u64) -> i64 {
     if !key_ok(uaddr) {
         return -1;
@@ -114,8 +91,6 @@ pub fn wake(uaddr: u64, n: u64) -> i64 {
         woke
     })
 }
-
-// kill(14): hand the parked threads of the victim to the killer
 pub fn detach_process(pid: u64) -> Vec<Arc<Task>> {
     let mut out = Vec::new();
     let mut buckets = BUCKETS.lock();
@@ -126,8 +101,6 @@ pub fn detach_process(pid: u64) -> Vec<Arc<Task>> {
     }
     out
 }
-
-// teardown: the address space is going away, drop whatever is left
 pub fn drop_process(pid: u64) {
     BUCKETS.lock().retain(|b| b.pid != pid);
 }

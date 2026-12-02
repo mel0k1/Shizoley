@@ -2,15 +2,6 @@ use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use spin::{Mutex, Once};
 use x86_64::{PhysAddr, VirtAddr};
-
-// vt-d: one driver per remapping unit found in dmar; a domain holds the
-// second-level tables that translate a device's dma (the guest's memory
-// as its cpu sees it). host devices run pass-through (or an identity
-// map, when a unit cannot pass through), so nothing changes for them
-// until a device is assigned to a domain. encodings per the vt-d spec,
-// legacy format; int remapping stays off (the pic needs none, devices
-// the kernel drives poll instead).
-
 const CAP: usize = 0x08;
 const ECAP: usize = 0x10;
 const GCMD: usize = 0x18;
@@ -22,35 +13,27 @@ const PMEN: usize = 0x64;
 const IQH: usize = 0x80;
 const IQT: usize = 0x88;
 const IQA: usize = 0x90;
-
 const G_TE: u32 = 1 << 31;
 const G_SRTP: u32 = 1 << 30;
 const G_QIE: u32 = 1 << 26;
 const G_STATES: u32 = G_TE | G_QIE;
-
 const F_PPF: u32 = 1 << 1;
 const F_IQE: u32 = 1 << 4;
 const F_ERRORS: u32 = 1 | F_IQE | (1 << 5) | (1 << 6);
-
-// leaf bits: r|w, memory-type field left 0 (uc is always correct for
-// dma, and the type bits stay clear of the reserved window)
 const SL_READ: u64 = 1 << 0;
 const SL_WRITE: u64 = 1 << 1;
 const SL_ADDR: u64 = 0x000F_FFFF_FFFF_F000;
 const SL_LEAF: u64 = SL_READ | SL_WRITE;
-
 const PAGE: u64 = 4096;
 const QUEUE_LEN: usize = 256;
 const TIMEOUT: u64 = 1_000_000_000;
 const HOST_DOMAIN: u16 = 1;
-
 pub struct Fault {
     pub source: u16,
     pub reason: u8,
     pub read: bool,
     pub address: u64,
 }
-
 impl Fault {
     fn from_record(low: u64, high: u64) -> Option<Fault> {
         if high & (1 << 63) == 0 {
@@ -66,7 +49,6 @@ impl Fault {
         })
     }
 }
-
 fn reason_str(reason: u8) -> &'static str {
     match reason {
         0x2 => "no context entry",
@@ -77,7 +59,6 @@ fn reason_str(reason: u8) -> &'static str {
         _ => "other",
     }
 }
-
 fn now_ns() -> u64 {
     let (lo, hi): (u32, u32);
     unsafe {
@@ -85,29 +66,23 @@ fn now_ns() -> u64 {
     }
     ((hi as u64) << 32) | lo as u64
 }
-
-// a unit's root/context tables: 256 entries of two quadwords; a domain's
-// page tables: 512 entries of one
 fn ctx_table(phys: PhysAddr) -> &'static mut [[u64; 2]; 256] {
     unsafe { &mut *crate::memory::phys_to_virt(phys).as_mut_ptr::<[[u64; 2]; 256]>() }
 }
 fn page_table(phys: PhysAddr) -> &'static mut [u64; 512] {
     unsafe { &mut *crate::memory::phys_to_virt(phys).as_mut_ptr::<[u64; 512]>() }
 }
-
 struct Queue {
     ring: PhysAddr,
     status: PhysAddr,
     tail: usize,
     seq: u32,
 }
-
 struct Tables {
     root: PhysAddr,
     host: PhysAddr,
     own: BTreeMap<u8, PhysAddr>,
 }
-
 pub struct Unit {
     pub base: u64,
     regs: VirtAddr,
@@ -119,7 +94,6 @@ pub struct Unit {
     queue: Mutex<Queue>,
     tables: Mutex<Tables>,
 }
-
 impl Unit {
     fn read(&self, r: usize) -> u64 {
         unsafe { core::ptr::read_volatile((self.regs.as_u64() + r as u64) as *const u64) }
@@ -133,7 +107,6 @@ impl Unit {
     fn write64(&self, r: usize, v: u64) {
         unsafe { core::ptr::write_volatile((self.regs.as_u64() + r as u64) as *mut u64, v) }
     }
-
     fn wait(&self, done: impl Fn() -> bool) -> bool {
         let start = now_ns();
         while !done() {
@@ -144,7 +117,6 @@ impl Unit {
         }
         true
     }
-
     fn command(&self, bit: u32, on: bool) -> Result<(), &'static str> {
         let states = self.read32(GSTS) & G_STATES;
         self.write32(GCMD, if on { states | bit } else { states & !bit });
@@ -154,7 +126,6 @@ impl Unit {
             Err("command did not take")
         }
     }
-
     fn new(base: u64) -> Result<Unit, &'static str> {
         let regs = crate::memory::map_mmio(base, 1);
         let cap = unsafe { core::ptr::read_volatile((regs.as_u64() + CAP as u64) as *const u64) };
@@ -170,7 +141,6 @@ impl Unit {
             s if s & 2 != 0 => (3u32, 1u64),
             _ => return Err("walks neither 3- nor 4-level tables"),
         };
-        // fault records may sit past the first page: remap wide enough
         let fro = ((cap >> 24) & 0x3FF) as u64 * 16;
         let nfr = ((cap >> 40) & 0xFF) as u64 + 1;
         if fro + nfr * 16 > PAGE {
@@ -229,8 +199,6 @@ impl Unit {
         );
         Ok(unit)
     }
-
-    // every bus starts in the host's context table
     fn arm_root(&self, host_entry: [u64; 2]) {
         let t = self.tables.lock();
         for e in ctx_table(t.host).iter_mut() {
@@ -241,7 +209,6 @@ impl Unit {
         }
         publish();
     }
-
     fn enable(&self, host_entry: [u64; 2]) -> Result<(), &'static str> {
         let status = self.read32(GSTS);
         if status & G_TE != 0 {
@@ -252,7 +219,6 @@ impl Unit {
             self.command(G_QIE, false)?;
         }
         self.take_faults(|_| {});
-        // fault event interrupt stays masked (IM): faults are polled
         self.write32(FECTL, 1 << 1);
         self.arm_root(host_entry);
         let q = self.queue.lock();
@@ -264,15 +230,12 @@ impl Unit {
         self.write64(RTADDR, root);
         self.command(G_SRTP, true)?;
         self.invalidate(&[desc_context_global(), desc_iotlb_global()])?;
-        // protected memory some firmware leaves on goes off
         if self.read32(PMEN) & (1 << 31) != 0 {
             self.write32(PMEN, 0);
         }
         self.command(G_TE, true)?;
         Ok(())
     }
-
-    // descriptors + a wait, polled to completion (or iq error)
     fn invalidate(&self, descs: &[[u64; 2]]) -> Result<(), &'static str> {
         let mut q = self.queue.lock();
         q.seq = q.seq.wrapping_add(1).max(1);
@@ -310,15 +273,11 @@ impl Unit {
             Err("unit did not finish an invalidation")
         }
     }
-
     fn context(&self, sid: u16) -> [u64; 2] {
         let t = self.tables.lock();
         let frame = t.own.get(&((sid >> 8) as u8)).copied().unwrap_or(t.host);
         ctx_table(frame)[(sid & 0xFF) as usize]
     }
-
-    // (re)place a device's context entry; a present entry goes absent
-    // first so the unit never reads half of the new one
     fn set_context(&self, sid: u16, entry: Option<[u64; 2]>) -> Result<(), &'static str> {
         let mut t = self.tables.lock();
         let bus = (sid >> 8) as u8;
@@ -367,8 +326,6 @@ impl Unit {
         }
         Ok(())
     }
-
-    // hand every recorded fault to the reporter, clear the records
     fn take_faults(&self, mut report: impl FnMut(Fault)) {
         let status = self.read32(FSTS);
         if status & F_PPF != 0 {
@@ -399,7 +356,6 @@ impl Unit {
         }
     }
 }
-
 unsafe fn zero_frame(frame: x86_64::structures::paging::PhysFrame) {
     core::ptr::write_bytes(
         crate::memory::phys_to_virt(frame.start_address()).as_mut_ptr::<u8>(),
@@ -407,13 +363,11 @@ unsafe fn zero_frame(frame: x86_64::structures::paging::PhysFrame) {
         4096,
     );
 }
-
 fn publish() {
     if !COHERENT.load(Ordering::Relaxed) {
         unsafe { core::arch::asm!("wbinvd", options(nostack, nomem)) };
     }
 }
-
 fn desc_context_global() -> [u64; 2] {
     [0x1 | (1 << 4), 0]
 }
@@ -432,46 +386,36 @@ fn desc_iotlb_domain(domain: u16) -> [u64; 2] {
         0,
     ]
 }
-
-// a context entry: tables at `root`, domain id, address-width field
 fn ctx_tables(root: PhysAddr, domain: u16, aw: u64) -> [u64; 2] {
     [(root.as_u64() & !0xFFF) | 1, aw | ((domain as u64) << 8)]
 }
 fn ctx_pass_through(aw: u64) -> [u64; 2] {
     [(2 << 2) | 1, aw]
 }
-
 static UNITS: Once<Vec<&'static Unit>> = Once::new();
 static COHERENT: AtomicBool = AtomicBool::new(true);
 static NEXT_DOMAIN: AtomicU16 = AtomicU16::new(2);
-
 pub fn units() -> &'static [&'static Unit] {
     UNITS.get().map(|v| v.as_slice()).unwrap_or(&[])
 }
-
 pub fn present() -> bool {
     !units().is_empty()
 }
-
-// second-level tables of one domain: devices' dma walks these instead of
-// host memory; devices join with attach and leave on drop
 pub struct Domain {
     pub id: u16,
     root: PhysAddr,
     levels: u32,
     devices: Vec<(&'static Unit, u16)>,
 }
-
 fn index(gpa: u64, level: u32) -> usize {
     ((gpa >> (12 + 9 * level)) & 0x1FF) as usize
 }
-
 impl Domain {
     pub fn new() -> Option<Domain> {
         let u = units().first()?;
         let id = NEXT_DOMAIN.fetch_add(1, Ordering::AcqRel).max(1);
         if id == 0 {
-            return None; // 16-bit field wrapped
+            return None;
         }
         let root = crate::memory::alloc_frame()?;
         unsafe { zero_frame(root) };
@@ -483,7 +427,6 @@ impl Domain {
             devices: Vec::new(),
         })
     }
-
     fn bare(id: u16, u: &Unit) -> Option<Domain> {
         let root = crate::memory::alloc_frame()?;
         unsafe { zero_frame(root) };
@@ -495,8 +438,6 @@ impl Domain {
             devices: Vec::new(),
         })
     }
-
-    // map one 4k page read+write
     pub fn map(&mut self, gpa: u64, frame: PhysAddr) -> bool {
         let limit = 1u64 << (12 + 9 * self.levels);
         if gpa >= limit || !gpa.is_multiple_of(PAGE) || !frame.as_u64().is_multiple_of(PAGE) {
@@ -524,9 +465,6 @@ impl Domain {
         publish();
         true
     }
-
-    // the page's translations leave the domain; the frame is reusable
-    // only after the invalidation below
     pub fn unmap(&mut self, gpa: u64) {
         let mut walk = self.root;
         for level in (1..self.levels).rev() {
@@ -542,9 +480,6 @@ impl Domain {
         publish();
         self.commit();
     }
-
-    // units forget cached translations of this domain: always after an
-    // unmap (pages become reusable), on map only in caching mode
     pub fn commit(&self) {
         let mut us: Vec<&'static Unit> = self.devices.iter().map(|(u, _)| *u).collect();
         us.dedup_by(|a, b| core::ptr::eq(*a, *b));
@@ -554,16 +489,11 @@ impl Domain {
             }
         }
     }
-
-    // put a pci device (segment 0) in the domain: its context entry moves
-    // from the host's to these tables
     pub fn attach(&mut self, sid: u16) -> bool {
         let Some(u) = units().first() else {
             return false;
         };
         let cur = u.context(sid);
-        // tt bits 3:2 of a present entry: 2 = pass-through (the host's);
-        // tables of another domain refuse a second owner
         if cur[0] & 1 != 0 && cur[0] & 0b1100 != 0b1000 {
             crate::serial_println!("[iommu] device {:#06x} already translated elsewhere", sid);
             return false;
@@ -583,12 +513,9 @@ impl Domain {
         self.devices.push((u, sid));
         true
     }
-
-    // is the device in this domain right now
     pub fn holds(&self, sid: u16) -> bool {
         self.devices.iter().any(|(_, s)| *s == sid)
     }
-
     pub fn detach(&mut self, sid: u16) -> bool {
         let Some(pos) = self.devices.iter().position(|(_, s)| *s == sid) else {
             return false;
@@ -612,7 +539,6 @@ impl Domain {
         }
     }
 }
-
 impl Drop for Domain {
     fn drop(&mut self) {
         let devices = core::mem::take(&mut self.devices);
@@ -634,9 +560,6 @@ impl Drop for Domain {
         }
     }
 }
-
-// bring the units up: host devices pass through (or walk an identity map
-// when a unit cannot pass through), every unit translation-enabled
 pub fn init(usable_ram: &[(u64, u64)]) {
     let drhds = crate::acpi::dmar_units();
     if drhds.is_empty() {
@@ -691,9 +614,6 @@ pub fn init(usable_ram: &[(u64, u64)]) {
         crate::serial_println!("[iommu] all units failed to arm — devices unmanaged");
     }
 }
-
-// identity-map usable ram for units without pass-through; the tables
-// live as long as the kernel
 fn identity_host(u: &Unit, usable_ram: &[(u64, u64)]) -> Option<(PhysAddr, u16)> {
     let host = Box::leak(Box::new(Domain::bare(HOST_DOMAIN, u)?));
     for (base, end) in usable_ram {
@@ -707,8 +627,6 @@ fn identity_host(u: &Unit, usable_ram: &[(u64, u64)]) -> Option<(PhysAddr, u16)>
     }
     Some((host.root, HOST_DOMAIN))
 }
-
-// drain faults of every unit into the log; true when any was seen
 pub fn drain_faults() -> bool {
     let mut any = false;
     for u in units() {

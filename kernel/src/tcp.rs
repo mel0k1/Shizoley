@@ -1,13 +1,3 @@
-// a real little tcp client: full state machine (syn_sent, established,
-// fin_wait_1/2, time_wait, closed), rto retransmissions with exponential
-// backoff, mss probe from the peer's syn options, in-order reassembly with
-// immediate acks and a fixed two-segment flight. the wire half (rings,
-// ip/eth wrap) lives in nic.rs; this is the protocol half the driver-vm
-// guest mirrors in c. the deterministic loss demo: the first syn and the
-// first data segment go out once with a deliberately bad checksum — slirp
-// drops bad-checksum segments (libslirp tcp_input: cksum != 0 -> drop), so
-// the rto engine has to save the round: rtx syn 1, rtx data 1, every run.
-
 pub const SERVER_IP: [u8; 4] = [10, 0, 2, 100];
 pub const OUR_IP: [u8; 4] = [10, 0, 2, 99];
 pub const SERVER_PORT: u16 = 7;
@@ -15,29 +5,23 @@ pub const OUR_PORT: u16 = 0xC350;
 pub const SEND_TOTAL: usize = 4096;
 pub const RECV_TOTAL: usize = 4096;
 pub const ADV_WIN: u16 = RECV_TOTAL as u16;
-
 const SYN_SENT: u8 = 1;
 const ESTABLISHED: u8 = 2;
 const FIN_WAIT_1: u8 = 3;
 const FIN_WAIT_2: u8 = 4;
 const TIME_WAIT: u8 = 5;
 const CLOSED_OK: u8 = 6;
-
 const ERR_NONE: u8 = 0;
 const ERR_RST: u8 = 1;
 const ERR_TIMEOUT: u8 = 2;
-
 const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
 const RST: u8 = 0x04;
 const ACK: u8 = 0x10;
-
-const RTO_BASE: u32 = 30; // 300 ms at the 100 hz tick
-const RTO_LIMIT: u32 = 4; // give up after this many retransmissions
+const RTO_BASE: u32 = 30;
+const RTO_LIMIT: u32 = 4;
 const INFLIGHT_SEGS: usize = 2;
-
 const BANNER: &[u8] = b"shizoley tcp: rto retransmit + state machine + full close ";
-
 pub struct Conn {
     state: u8,
     pub err: u8,
@@ -69,7 +53,6 @@ pub struct Conn {
     sendq: [u8; SEND_TOTAL],
     recvq: [u8; RECV_TOTAL],
 }
-
 fn pseudo(src: &[u8; 4], dst: &[u8; 4], tcp_len: usize) -> u32 {
     let mut s = 0u32;
     s += ((src[0] as u32) << 8) | src[1] as u32;
@@ -78,7 +61,6 @@ fn pseudo(src: &[u8; 4], dst: &[u8; 4], tcp_len: usize) -> u32 {
     s += ((dst[2] as u32) << 8) | dst[3] as u32;
     s + 6 + tcp_len as u32
 }
-
 impl Conn {
     pub fn new(now: u32) -> Conn {
         let mut sendq = [0u8; SEND_TOTAL];
@@ -117,30 +99,21 @@ impl Conn {
             recvq: [0u8; RECV_TOTAL],
         }
     }
-
     pub fn mss(&self) -> usize {
         self.peer_mss
     }
-
-    // every data byte acked and the fin not sent yet: time to close
     pub fn wants_close(&self) -> bool {
         self.state == ESTABLISHED && !self.fin_sent && self.all_acked()
     }
-
     pub fn done(&self) -> bool {
         self.state == CLOSED_OK || self.err != ERR_NONE
     }
-
     pub fn clean(&self) -> bool {
         self.state == CLOSED_OK && self.err == ERR_NONE
     }
-
     pub fn all_acked(&self) -> bool {
         self.snd_una as usize == self.iss as usize + 1 + SEND_TOTAL
     }
-
-    // build a tcp segment (header + payload) into seg; returns its length.
-    // pseudo-header checksum; `corrupt` flips it once for the loss demo
     #[allow(clippy::too_many_arguments)]
     fn build(
         &self,
@@ -161,7 +134,7 @@ impl Conn {
         seg[12] = (hdr as u8 / 4) << 4;
         seg[13] = flags;
         seg[14..16].copy_from_slice(&ADV_WIN.to_be_bytes());
-        seg[16..18].copy_from_slice(&[0, 0]); // cksum filled below
+        seg[16..18].copy_from_slice(&[0, 0]);
         seg[18..20].copy_from_slice(&[0, 0]);
         if with_mss {
             seg[20] = 2;
@@ -184,21 +157,17 @@ impl Conn {
         }
         let mut c = !(s as u16);
         if corrupt {
-            c ^= 0xFFFF; // the one-shot loss demo: slirp drops this
+            c ^= 0xFFFF;
         }
         seg[16..18].copy_from_slice(&c.to_be_bytes());
         hdr + len
     }
-
     pub fn connect_seg(&mut self, seg: &mut [u8; 1536]) -> usize {
         self.snd_nxt = self.iss + 1;
         let corrupt = !self.syn_built;
         self.syn_built = true;
         self.build(seg, self.iss, 0, SYN, 0, 0, true, corrupt)
     }
-
-    // send the next fresh data segment while the two-segment flight and the
-    // peer's advertised window allow it
     pub fn pump(&mut self, seg: &mut [u8; 1536]) -> Option<usize> {
         if self.state != ESTABLISHED || self.next_off >= SEND_TOTAL || self.fin_sent {
             return None;
@@ -225,8 +194,6 @@ impl Conn {
             corrupt,
         ))
     }
-
-    // the fin: only once every data byte is acked
     pub fn close_seg(&mut self, now: u32, seg: &mut [u8; 1536]) -> usize {
         self.fin_seq = self.snd_nxt;
         self.snd_nxt += 1;
@@ -245,8 +212,6 @@ impl Conn {
             false,
         )
     }
-
-    // rto engine: true when a retransmission is due now
     pub fn rto_due(&self, now: u32) -> bool {
         if now < self.rto_dead {
             return false;
@@ -258,8 +223,6 @@ impl Conn {
             _ => false,
         }
     }
-
-    // rebuild the oldest unacked thing; None = gave up (err set)
     pub fn retransmit(&mut self, now: u32, seg: &mut [u8; 1536]) -> Option<usize> {
         self.rto = self.rto.saturating_mul(2);
         self.rto_dead = now + self.rto;
@@ -305,7 +268,6 @@ impl Conn {
             _ => None,
         }
     }
-
     fn verify_echo(&mut self) {
         self.echo_bytes = self.recv_len;
         for i in 0..self.recv_len {
@@ -317,8 +279,6 @@ impl Conn {
         }
         self.echo_ok = self.recv_len == SEND_TOTAL;
     }
-
-    // feed one received ethernet frame; may answer with a segment to send
     pub fn input(&mut self, frame: &[u8], now: u32, seg: &mut [u8; 1536]) -> Option<usize> {
         if frame.len() < 54 || frame[12..14] != [0x08, 0x00] {
             return None;
@@ -328,7 +288,7 @@ impl Conn {
             return None;
         }
         if frame[26..30] != SERVER_IP {
-            return None; // not from the echo server
+            return None;
         }
         let th = 14 + ihl;
         let dport = ((frame[th + 2] as u16) << 8) | frame[th + 3] as u16;
@@ -347,12 +307,10 @@ impl Conn {
         let plen = ip_total
             .saturating_sub(ihl + 20)
             .min(frame.len().saturating_sub(th + doff));
-
         if flags & RST != 0 && self.state != CLOSED_OK {
             self.err = ERR_RST;
             return None;
         }
-
         match self.state {
             SYN_SENT => {
                 if flags & (SYN | ACK) == (SYN | ACK) && ack == self.iss + 1 {
@@ -416,7 +374,7 @@ impl Conn {
                         self.rcv_nxt = end;
                         respond = true;
                     } else {
-                        respond = true; // old tail or gap: re-ack, they go back
+                        respond = true;
                     }
                 }
                 if flags & FIN != 0 {
@@ -464,7 +422,6 @@ impl Conn {
             _ => None,
         }
     }
-
     pub fn tick(&mut self, now: u32) {
         if self.state == TIME_WAIT && now >= self.tw_dead {
             self.state = CLOSED_OK;

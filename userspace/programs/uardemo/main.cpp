@@ -1,13 +1,7 @@
-// uardemo — uar/stac proof: the kernel copies user memory through a
-// window with fault recovery, so a bad pointer fails the syscall (write
-// returns -1) instead of killing the process. live copies stay intact.
 #include <shizoley/io.hpp>
 #include <shizoley/syscall.hpp>
-
 using namespace shz;
-
 namespace shz {
-
 int main() {
     println("[uardemo] up");
     const char live[] = "[uardemo] live copy ok\n";
@@ -32,5 +26,4 @@ int main() {
     println("[uardemo] kernel-half + overflow rejected, bad pointers rejected, all ok");
     exit(0);
 }
-
 }

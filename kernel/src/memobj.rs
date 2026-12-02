@@ -1,55 +1,32 @@
+use crate::caps;
+use crate::memory;
+use crate::serial_println;
+use crate::task::{Process, USER_LIMIT};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 use x86_64::VirtAddr;
-
-use crate::caps;
-use crate::memory;
-use crate::serial_println;
-use crate::task::{Process, USER_LIMIT};
-
-// managarm-style memory objects: the missing half of kernel->process data
-// transfer. a memory object is a fixed set of frames the KERNEL owns; the
-// creator maps it rw, derives an MMAP_R child over ipc and the peer maps
-// the SAME frames read-only — no bytes move anywhere. this closes the
-// managarm set: copies (uar), one-shot gifts (eq zcopy), persistent
-// shareable objects (here).
-//
-// leaves carry BIT_9 like initrd mappings, so a holder's teardown can
-// never free frames it does not own; close_process unmaps everything
-// anyway before the reaper walks the tables. an object dies with its
-// owner: every holder's mapping comes off, frames return to the pool,
-// capabilities on the object go void.
-
 const MAX_PAGES: usize = 256;
-
 #[derive(Clone, Copy)]
 struct MemMap {
     pid: u64,
     va: u64,
     npages: usize,
 }
-
+// BIT_9 leaves: teardown skips them, frames die with the object
 struct MemObj {
     mid: u64,
     owner: Arc<Process>,
     frames: Vec<PhysFrame<Size4KiB>>,
-    // one mapping per holder process; a second shm_map from the same pid
-    // is refused (map somewhere else is a re-share problem, not a need)
     maps: Mutex<Vec<MemMap>>,
 }
-
 static MEMS: Mutex<Vec<Arc<MemObj>>> = Mutex::new(Vec::new());
 static NEXT_MID: AtomicU64 = AtomicU64::new(1);
-
 fn find(mid: u64) -> Option<Arc<MemObj>> {
     MEMS.lock().iter().find(|o| o.mid == mid).cloned()
 }
-
-// shm_create(npages) -> root capability token; the caller's process owns
-// the object for its whole life (the owner side of the data transfer)
 pub fn create(npages: u64) -> i64 {
     if npages == 0 || npages as usize > MAX_PAGES {
         return -1;
@@ -88,10 +65,6 @@ pub fn create(npages: u64) -> i64 {
     );
     root as i64
 }
-
-// shm_map(handle, va) -> 0 | -1; map the object's frames into the caller's
-// space. the caller's rights decide rw/ro — the kernel is the only writer
-// of the page tables, so a ro holder physically cannot gain write access.
 pub fn map(handle: u64, va: u64) -> i64 {
     let cur = match crate::sched::current() {
         Some(c) => c,
@@ -138,8 +111,6 @@ pub fn map(handle: u64, va: u64) -> i64 {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(va + i as u64 * 0x1000));
             match aspace.map_user_page(page, *f, flags) {
                 Ok(true) => installed += 1,
-                // already-mapped va (something lives there): refuse, never
-                // alias foreign frames under a shm mapping
                 Ok(false) => break,
                 Err(_) => break,
             }
@@ -166,8 +137,6 @@ pub fn map(handle: u64, va: u64) -> i64 {
         npages,
     });
     drop(maps);
-    // the phys of frame 0 is the zero-copy proof: two processes mapping the
-    // same object print the same frame number, no bytes ever moved
     serial_println!(
         "[shm] pid {} maps mem {} at {:#x} phys {:#x} ({} pages, {})",
         cur.proc.id,
@@ -179,9 +148,6 @@ pub fn map(handle: u64, va: u64) -> i64 {
     );
     0
 }
-
-// shm_unmap(handle) -> 0 | -1; take this process's mapping down; the
-// frames stay with the object (unmap never frees, ownership is the object's)
 pub fn unmap(handle: u64) -> i64 {
     let cur = match crate::sched::current() {
         Some(c) => c,
@@ -215,10 +181,6 @@ pub fn unmap(handle: u64) -> i64 {
     );
     0
 }
-
-// a process died: first its own mappings on live objects leave its tables
-// (teardown would free frames it does not own), then every object it owns
-// is dismantled — holders unmapped, frames freed, capabilities void
 pub fn close_process(proc: &Arc<Process>) {
     let pid = proc.id;
     for obj in MEMS.lock().iter() {
@@ -247,7 +209,7 @@ pub fn close_process(proc: &Arc<Process>) {
         let holders: Vec<MemMap> = core::mem::take(&mut *obj.maps.lock());
         for m in holders {
             if m.pid == pid {
-                continue; // the dying tables are going away anyway
+                continue;
             }
             if let Some(h) = crate::ipc::find(m.pid) {
                 let mut aspace = h.aspace.lock();
