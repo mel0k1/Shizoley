@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_compile_options(
+    -march=x86-64
     -ffreestanding
     -fno-exceptions
     -fno-rtti
@@ -18,7 +19,7 @@ add_compile_options(
     -Werror
 )
 
-add_library(shz STATIC src/syscall.cpp src/io.cpp src/eq.cpp)
+add_library(shz STATIC src/syscall.cpp src/io.cpp src/eq.cpp src/heap.cpp)
 target_include_directories(shz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 add_executable(init programs/init/main.cpp src/start.cpp)
@@ -95,3 +96,9 @@ target_link_options(shmdemo PRIVATE -nostdlib -static -no-pie -Wl,--build-id=non
 add_executable(shmpeer programs/shmpeer/main.cpp src/start.cpp)
 target_link_libraries(shmpeer PRIVATE shz)
 target_link_options(shmpeer PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
+add_executable(simd programs/simd/main.cpp src/start.cpp)
+target_link_libraries(simd PRIVATE shz)
+target_link_options(simd PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
+add_executable(mall programs/mall/main.cpp src/start.cpp)
+target_link_libraries(mall PRIVATE shz)
+target_link_options(mall PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)

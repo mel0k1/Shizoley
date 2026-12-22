@@ -119,4 +119,7 @@ long shm_unmap(long handle) {
 long nic_vec() {
     return syscall(Sys::nic_vec);
 }
+long abi() {
+    return syscall(Sys::abi);
+}
 }

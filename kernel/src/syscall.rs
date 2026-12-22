@@ -238,6 +238,8 @@ extern "C" fn syscall_dispatch(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u
         37 => crate::memobj::map(a1, a2) as u64,
         38 => crate::memobj::unmap(a1) as u64,
         39 => crate::dma::nic_vec(),
+        40 => crate::simd::ABI_VERSION,
+        41 => crate::user::heap_grow(&cur.proc, a1),
         _ => {
             println!("[paparaci] bad syscall {}", nr);
             serial_println!("[paparaci] bad syscall {}", nr);

@@ -2,6 +2,9 @@
 namespace shz {
 int main();
 [[noreturn]] void start() {
+    if (syscall(Sys::abi) != 1) {
+        exit(-9);
+    }
     exit(main());
 }
 }

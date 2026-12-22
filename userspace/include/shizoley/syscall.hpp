@@ -42,6 +42,8 @@ enum class Sys : u64 {
     shm_map = 37,
     shm_unmap = 38,
     nic_vec = 39,
+    abi = 40,
+    heap_grow = 41,
 };
 struct PsEntry {
     u64 pid;
@@ -112,6 +114,7 @@ long shm_create(u64 npages);
 long shm_map(long handle, u64 va);
 long shm_unmap(long handle);
 long nic_vec();
+long abi();
 inline long syscall(Sys nr) {
     u64 ret = static_cast<u64>(nr);
     asm volatile("syscall" : "+a"(ret) : : "rcx", "r11", "memory");

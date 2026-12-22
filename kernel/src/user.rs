@@ -7,6 +7,29 @@ use x86_64::structures::paging::{Page, PageTableFlags};
 use x86_64::VirtAddr;
 pub const USER_STACK_BASE: u64 = 0x1810_0000;
 pub const USER_STACK_TOP: u64 = 0x1820_0000;
+pub const USER_HEAP_BASE: u64 = 0x1860_0000;
+pub const USER_HEAP_LIMIT: u64 = 0x1900_0000;
+const HEAP_ERR: u64 = (-1i64) as u64;
+fn map_zeroed_page(aspace: &mut task::AddressSpace, addr: u64) -> Result<(), &'static str> {
+    let flags =
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+    let page = Page::containing_address(VirtAddr::new(addr));
+    let frame = memory::alloc_frame().ok_or("no frames")?;
+    let mapped = match aspace.map_user_page(page, frame, flags) {
+        Ok(v) => v,
+        Err(_) => {
+            memory::dealloc_frame(frame);
+            return Err("map");
+        }
+    };
+    if !mapped {
+        memory::dealloc_frame(frame);
+        return Err("map");
+    }
+    let dst = memory::phys_to_virt(frame.start_address()).as_mut_ptr::<u8>();
+    unsafe { core::ptr::write_bytes(dst, 0, 4096) };
+    Ok(())
+}
 const INITRD_PAGES: u64 = (initrd::INITRD_SIZE as u64).div_ceil(0x1000);
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 fn map_zeroed_range(
@@ -15,28 +38,48 @@ fn map_zeroed_range(
     top: u64,
     what: &str,
 ) -> Result<(), &'static str> {
-    let flags =
-        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
-    let first = Page::containing_address(VirtAddr::new(base));
-    let last = Page::containing_address(VirtAddr::new(top - 1));
-    for page in Page::range_inclusive(first, last) {
-        let frame = memory::alloc_frame().ok_or("no frames")?;
-        let mapped = match aspace.map_user_page(page, frame, flags) {
-            Ok(v) => v,
-            Err(_) => {
-                memory::dealloc_frame(frame);
-                return Err("map");
-            }
-        };
-        if !mapped {
-            memory::dealloc_frame(frame);
-            return Err("map");
-        }
-        let dst = memory::phys_to_virt(frame.start_address()).as_mut_ptr::<u8>();
-        unsafe { core::ptr::write_bytes(dst, 0, 4096) };
+    let mut addr = base;
+    while addr < top {
+        map_zeroed_page(aspace, addr)?;
+        addr += 0x1000;
     }
     let _ = what;
     Ok(())
+}
+pub fn heap_grow(proc: &Arc<task::Process>, pages: u64) -> u64 {
+    if pages == 0 || pages > 64 {
+        return HEAP_ERR;
+    }
+    let mut top = proc.heap_top.load(Ordering::Acquire);
+    loop {
+        let new_top = top.saturating_add(pages.saturating_mul(0x1000));
+        if new_top > USER_HEAP_LIMIT {
+            return HEAP_ERR;
+        }
+        match proc
+            .heap_top
+            .compare_exchange(top, new_top, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => break,
+            Err(v) => top = v,
+        }
+    }
+    let mut ok = true;
+    {
+        let mut aspace = proc.aspace.lock();
+        for i in 0..pages {
+            if map_zeroed_page(&mut aspace, top + i * 0x1000).is_err() {
+                ok = false;
+                break;
+            }
+            x86_64::instructions::tlb::flush(VirtAddr::new(top + i * 0x1000));
+        }
+    }
+    if ok {
+        top
+    } else {
+        HEAP_ERR
+    }
 }
 fn map_initrd(aspace: &mut task::AddressSpace) -> Result<(), &'static str> {
     use x86_64::structures::paging::{Mapper, OffsetPageTable};

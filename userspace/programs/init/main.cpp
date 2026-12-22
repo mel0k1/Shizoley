@@ -99,9 +99,42 @@ int main() {
     println("[init] spawned gdemo64 (", static_cast<u64>(gd64), ")");
     long dd = spawn("devd", 4);
     println("[init] spawned devd (", static_cast<u64>(dd), ")");
+    long simd = spawn("simd", 4);
+    long mall = spawn("mall", 4);
+    println("[init] spawned simd (", static_cast<u64>(simd), ") mall (",
+            static_cast<u64>(mall), ")");
     request(fsd, "motd", 4, buf, sizeof(buf));
     buf[127] = '\0';
     println("[init] fsd says: ", buf);
+    u8 wmsg[17];
+    wmsg[0] = 'W';
+    wmsg[1] = ':';
+    wmsg[2] = 'l';
+    wmsg[3] = 'o';
+    wmsg[4] = 'g';
+    wmsg[5] = 0;
+    wmsg[6] = '9';
+    wmsg[7] = 0;
+    const char* payload = "hello fsd";
+    for (int i = 0; i < 9; ++i) {
+        wmsg[8 + i] = static_cast<u8>(payload[i]);
+    }
+    send(static_cast<u64>(fsd), wmsg, sizeof(wmsg));
+    char wrep[4];
+    long wfrom = recv(static_cast<u64>(fsd), wrep, sizeof(wrep));
+    bool wok = wfrom == fsd && wrep[0] == 'O' && wrep[1] == 'K' && wrep[2] == 'W';
+    request(fsd, "log", 3, buf, sizeof(buf));
+    buf[127] = '\0';
+    const char* want = "hello fsd";
+    bool back = buf[9] == '\0';
+    for (int i = 0; i < 9 && back; ++i) {
+        back = buf[i] == want[i];
+    }
+    if (wok && back) {
+        println("[init] fsd write ok (9 bytes round trip)");
+    } else {
+        println("[init] fsd write failed (", static_cast<u64>(wfrom), ")");
+    }
     request(rtcd, "time", 4, buf, sizeof(buf));
     buf[127] = '\0';
     println("[init] rtc says: ", buf);

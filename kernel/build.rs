@@ -16,7 +16,7 @@ fn main() {
     let cxx = env::var("CXX").unwrap_or_else(|_| "g++".into());
     let cc = env::var("CC").unwrap_or_else(|_| "gcc".into());
     let mut runtime = Vec::new();
-    for (i, unit) in ["syscall.cpp", "io.cpp", "eq.cpp", "start.cpp"]
+    for (i, unit) in ["syscall.cpp", "io.cpp", "eq.cpp", "heap.cpp", "start.cpp"]
         .iter()
         .enumerate()
     {
@@ -165,6 +165,7 @@ fn compile(cxx: &str, inc: &Path, unit: &Path, obj: &Path) -> PathBuf {
     let status = Command::new(cxx)
         .args([
             "-std=c++20",
+            "-march=x86-64",
             "-ffreestanding",
             "-fno-exceptions",
             "-fno-rtti",
