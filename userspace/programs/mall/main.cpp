@@ -50,8 +50,13 @@ int main() {
         return 4;
     }
     fill(static_cast<u8*>(big), 6000, 7);
-    big = realloc(big, 12000);
-    if (big == nullptr || !check(static_cast<u8*>(big), 6000, 7)) {
+    void* grown = realloc(big, 12000);
+    if (grown == nullptr) {
+        println("[mall] realloc failed");
+        return 5;
+    }
+    big = grown;
+    if (!check(static_cast<u8*>(big), 6000, 7)) {
         println("[mall] realloc failed");
         return 5;
     }

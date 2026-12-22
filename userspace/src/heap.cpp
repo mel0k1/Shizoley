@@ -19,14 +19,17 @@ bool grow_to(u64 total) {
         if (old < 0) {
             return false;
         }
-        g_base = reinterpret_cast<u8*>(static_cast<u64>(old));
-        g_end = g_base + GROW_PAGES * 4096;
+        u64 base = static_cast<u64>(old);
+        g_base = reinterpret_cast<u8*>(base);
+        g_end = reinterpret_cast<u8*>(base + GROW_PAGES * 4096);
     }
-    while (static_cast<u64>(g_end - g_base) < total) {
-        if (syscall(Sys::heap_grow, GROW_PAGES) < 0) {
+    while (g_base != nullptr && static_cast<u64>(g_end - g_base) < total) {
+        long old = syscall(Sys::heap_grow, GROW_PAGES);
+        if (old < 0) {
             return false;
         }
-        g_end += GROW_PAGES * 4096;
+        u64 base = reinterpret_cast<u64>(g_base);
+        g_end = reinterpret_cast<u8*>(base + static_cast<u64>(g_end - g_base) + GROW_PAGES * 4096);
     }
     return true;
 }
