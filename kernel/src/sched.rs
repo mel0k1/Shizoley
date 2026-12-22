@@ -192,8 +192,9 @@ pub fn exit_current(code: i64) -> ! {
         next.proc.switch();
         next.switch_into();
     }
+    serial_println!("[sched] no ready tasks, idle with interrupts on");
     loop {
-        x86_64::instructions::hlt();
+        x86_64::instructions::interrupts::enable_and_hlt();
     }
 }
 pub fn reap() {
