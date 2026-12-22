@@ -167,6 +167,8 @@ cd kernel && cargo run
 | 37 | `shm_map` | `rdi`: handle, `rsi`: va | мапить кадры объекта, rw или ro по правам токена, возвращает 0 |
 | 38 | `shm_unmap` | `rdi`: handle | снять маппинг этого процесса, кадры остаются у объекта, возвращает 0 |
 | 39 | `nic_vec` | - | хост-вектор INTx-линии NIC (0 значит нет); devd роутит его в гостя через guest_pi |
+| 40 | `abi` | - | версия syscall ABI; ring-3 рантайм отказывается стартовать при несовпадении |
+| 41 | `heap_grow` | `rdi`: страницы | доращить heap процесса (база `0x18600000`, лимит `0x19000000`), возвращает прежний top; на этом стоит malloc в shz |
 
 Права на тип объекта (битмаска): очередь - `POST=1`, `WAIT=2`, `KICK=4`, `LISTEN=8`, `SIGNAL=16`, `GRANT=32`; гость - `GRUN=1`, `GMAP=2`, `GMODE=4`, `GPI=8`, `GDESTROY=16`, `GGRANT=32`, `GDEV=64`; подарок - `ZMAP=1`, `ZDONE=2`; memory-объект - `MMAP_R=1`, `MMAP_W=2`, `MGRANT=4`.
 
@@ -194,6 +196,7 @@ cd kernel && cargo run
 - v0.22.0 - UDP-эхо гостя на порту 4242, DHCP-круг host-smoke, hostfwd для KVM
 - v0.23.0 - TCP-клиент в госте: конечный автомат с RTO-ретранмитами и backoff, эхо через `guestfwd cmd:cat`, гость сам ARP'ит и пингует
 - v0.23.1 - кодировка EPTP вернулась к SDM (memtype в битах 2:0, walk length в битах 5:3; гости снова работают под KVM), восстановлен Makefile, cppcheck-чистота devd, CI закреплён на ubuntu-24.04
+- v0.24.0 - SIMD-состояние под контролем ядра: OSFXSR/OSXMMEXCPT/OSXSAVE и XCR0 (x87\|SSE\|AVX), переключение контекста через XSAVE/XRSTOR с фоллбэком на FXSAVE; юзерспейс собран с явным `-march=x86-64`, CI гоняет смок на ubuntu-24.04 и ubuntu-latest с `-cpu max`, программа simd проверяет SSE и AVX в ring 3 (закрыт #UD-шторм с переезда ubuntu-latest на 26.04); syscall 40 `abi` - версия ABI, рантайм shz отказывается стартовать при несовпадении; syscall 41 `heap_grow` и freelist-аллокатор malloc/free/calloc/realloc в shz (программа mall); fsd пишет файлы через оверлей поверх RO-initrd (запись-чтение в смоке)
 
 Из managarm и Veda подсмотрено: UAR/STAC-копии, kernel-process data transfer, IOMMU для гостевых устройств. Подробное сравнение реализаций - `docs/managarm-veda-vs-paparaci.md`.
 
