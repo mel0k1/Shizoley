@@ -1276,7 +1276,7 @@ fn setup_vmcs(
     w(GUEST_TR_LIMIT, 0xFFFF);
     w(GUEST_TR_AR, 0x8B);
     w(GUEST_TR_BASE, 0);
-    let eptp = ept_pml4.start_address().as_u64() | 3 | (6 << 3);
+    let eptp = ept_pml4.start_address().as_u64() | 6 | (3 << 3);
     w(VMX_EPTP, eptp);
     if failed.is_empty() {
         return true;
