@@ -39,7 +39,7 @@ Shizoley - хобби-ОС микроядерного типа. Ядро Paparac
 
 - [x] загрузка через bootloader (BIOS, x86_64), вывод на VGA-текст 80x25 и COM1
 - [x] GDT/TSS, IDT, PIC, таймер, клавиатура, page fault и double fault через IST
-- [x] heap на bump-аллокаторе с `alloc` API, bitmap-аллокатор кадров с освобождением
+- [x] heap на freelist-аллокаторе с выравниванием, коалесценцией и честным освобождением, bitmap-аллокатор кадров
 - [x] процессы со своим CR3 и user-потоками, round-robin планировщик (PIT 100 Гц)
 - [x] `syscall`/`sysret` через MSR, ELF64-загрузчик с валидацией и откатом, ustar-initrd от build.rs
 - [x] mailbox IPC с прямой доставкой и парковкой получателя
