@@ -7,8 +7,12 @@ on:
 
 jobs:
   kernel:
-    name: kernel (rust)
-    runs-on: ubuntu-24.04
+    name: kernel (rust, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +44,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y qemu-system-x86
           set +e
           timeout 120 qemu-system-x86_64 \
-            -machine q35 -device intel-iommu,intremap=off \
+            -machine q35 -cpu max,la57=off -device intel-iommu,intremap=off \
             -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=udp:127.0.0.1:4242-10.0.2.99:4242,guestfwd=tcp:10.0.2.100:7-cmd:cat \
             -drive format=raw,file=kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin \
             -display none -serial stdio -no-reboot -no-shutdown \
@@ -115,6 +119,14 @@ jobs:
           grep -qF "[uardemo] live copy ok" serial.log
           grep -qF "[uardemo] unmapped pointer -> -1 (fault recovered)" serial.log
           grep -qF "[uardemo] kernel-half + overflow rejected, bad pointers rejected, all ok" serial.log
+          grep -qF "xsave on (xcr0 0x3)" serial.log
+          grep -qF "abi v1 ok" serial.log
+          grep -qF "sse ok" serial.log
+          grep -qF "avx unavailable" serial.log
+          grep -qF "blocks ok (256 + 6000->12000)" serial.log
+          grep -qF "wrote 'log' (9 bytes) from 1" serial.log
+          grep -qF "served 'log' (9 bytes) from overlay to 1" serial.log
+          grep -qF "fsd write ok (9 bytes round trip)" serial.log
 
       - name: upload artifacts on failure
         if: failure()
@@ -127,8 +139,12 @@ jobs:
           if-no-files-found: ignore
 
   userspace:
-    name: userspace (c++)
-    runs-on: ubuntu-24.04
+    name: userspace (c++, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 

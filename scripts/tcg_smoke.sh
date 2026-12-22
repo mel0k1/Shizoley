@@ -1,14 +1,13 @@
 #!/bin/bash
 # tcg smoke for paparaci: full boot scenario (uar, caps, futex, iommu, guests)
 set -u
-export LD_LIBRARY_PATH=/home/z/my-project/.tools/usr/lib/x86_64-linux-gnu
-QEMU=/home/z/my-project/.tools/bin/qemu-system-x86_64
-QLIB=/home/z/my-project/.tools/usr/share/qemu
-IMG=/home/z/my-project/shizoley/kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin
-LOG=/home/z/my-project/shizoley/scripts/serial.log
+QEMU=${QEMU:-qemu-system-x86_64}
+QLIB=${QLIB:-}
+IMG=/home/z/my-project/Shizoley/kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin
+LOG=/home/z/my-project/Shizoley/scripts/serial.log
 rm -f "$LOG"
-timeout 150 "$QEMU" -L "$QLIB" \
-  -machine q35 -device intel-iommu,intremap=off \
+timeout 150 "$QEMU" $([ -n "$QLIB" ] && echo -L "$QLIB") \
+  -machine q35 -cpu max,la57=off -device intel-iommu,intremap=off \
   -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=udp:127.0.0.1:4242-10.0.2.99:4242,guestfwd=tcp:10.0.2.100:7-cmd:cat \
   -drive format=raw,file="$IMG" \
   -display none -serial file:"$LOG" -no-reboot -no-shutdown
@@ -98,5 +97,13 @@ ck "[nic] tcp echo ok: 4096 bytes"
 ck "[nic] tcp closed ok (rtx syn 1 data 1 fin 0)"
 ck "[nic] tcp ok: connect+data+echo+close (host smoke)"
 ck "[nic] down: device released"
+ck "xsave on (xcr0 0x3)"
+ck "abi v1 ok"
+ck "sse ok"
+ck "avx unavailable"
+ck "blocks ok (256 + 6000->12000)"
+ck "wrote 'log' (9 bytes) from 1"
+ck "served 'log' (9 bytes) from overlay to 1"
+ck "fsd write ok (9 bytes round trip)"
 
 exit $FAIL
