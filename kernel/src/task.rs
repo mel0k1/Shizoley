@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use spin::Mutex;
 use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::structures::paging::mapper::UnmapError;
@@ -305,6 +305,7 @@ pub struct Process {
     pub waiters: Mutex<Vec<Arc<Task>>>,
     pub alive: AtomicUsize,
     pub torn_down: AtomicBool,
+    pub heap_top: AtomicU64,
 }
 impl Process {
     pub fn new(id: u64, name: &str, aspace: AddressSpace) -> Self {
@@ -317,22 +318,60 @@ impl Process {
             waiters: Mutex::new(Vec::new()),
             alive: AtomicUsize::new(0),
             torn_down: AtomicBool::new(false),
+            heap_top: AtomicU64::new(crate::user::USER_HEAP_BASE),
         }
     }
     pub fn switch(&self) {
         unsafe { Cr3::write(self.pml4, Cr3Flags::empty()) };
     }
 }
-#[repr(C, align(16))]
+#[repr(C, align(64))]
 pub struct SwitchFrame {
-    pub fx: [u8; 512],
+    pub fx: [u8; 1152],
     pub rsp: u64,
+}
+#[no_mangle]
+static mut PAPARACI_FX_ONLY: u8 = 1;
+#[no_mangle]
+static mut PAPARACI_XMASK: u32 = 0x3;
+pub fn fx_only() -> bool {
+    unsafe { core::ptr::addr_of!(PAPARACI_FX_ONLY).read_volatile() != 0 }
+}
+pub fn set_fx_only(v: u8) {
+    unsafe { core::ptr::addr_of_mut!(PAPARACI_FX_ONLY).write_volatile(v) };
+}
+pub fn set_xmask(v: u32) {
+    unsafe { core::ptr::addr_of_mut!(PAPARACI_XMASK).write_volatile(v) };
 }
 global_asm!(
     ".section .text.__paparaci_switch, \"ax\"",
     ".p2align 4",
     ".globl __paparaci_switch",
     "__paparaci_switch:",
+    "    cmp byte ptr [rip + PAPARACI_FX_ONLY], 0",
+    "    jne 8f",
+    "    mov eax, dword ptr [rip + PAPARACI_XMASK]",
+    "    xor edx, edx",
+    "    xsave64 [rdi]",
+    "    push rbp",
+    "    push rbx",
+    "    push r12",
+    "    push r13",
+    "    push r14",
+    "    push r15",
+    "    mov [rdi + 1152], rsp",
+    "    mov rsp, [rsi + 1152]",
+    "    pop r15",
+    "    pop r14",
+    "    pop r13",
+    "    pop r12",
+    "    pop rbx",
+    "    pop rbp",
+    "    mov eax, dword ptr [rip + PAPARACI_XMASK]",
+    "    xor edx, edx",
+    "    xrstor64 [rsi]",
+    "    ret",
+    "8:",
     "    fxsave64 [rdi]",
     "    push rbp",
     "    push rbx",
@@ -340,8 +379,8 @@ global_asm!(
     "    push r13",
     "    push r14",
     "    push r15",
-    "    mov [rdi + 512], rsp",
-    "    mov rsp, [rsi + 512]",
+    "    mov [rdi + 1152], rsp",
+    "    mov rsp, [rsi + 1152]",
     "    pop r15",
     "    pop r14",
     "    pop r13",
@@ -354,8 +393,21 @@ global_asm!(
 unsafe extern "C" {
     fn __paparaci_switch(prev: *mut SwitchFrame, next: *const SwitchFrame);
 }
-unsafe fn fxsave_current(area: &mut [u8; 512]) {
-    asm!("fxsave64 [{}]", in(reg) area.as_mut_ptr(), options(nostack));
+unsafe fn save_current(area: &mut [u8; 1152]) {
+    let ptr = area.as_mut_ptr();
+    if fx_only() {
+        asm!("fxsave64 [{}]", in(reg) ptr, options(nostack));
+    } else {
+        asm!(
+            "mov eax, dword ptr [rip + PAPARACI_XMASK]",
+            "xor edx, edx",
+            "xsave64 [rsi]",
+            in("rsi") ptr,
+            lateout("eax") _,
+            lateout("edx") _,
+            options(nostack)
+        );
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -428,7 +480,7 @@ impl Task {
             kstack,
             inner: UnsafeCell::new(TaskInner {
                 ctx: SwitchFrame {
-                    fx: [0; 512],
+                    fx: [0; 1152],
                     rsp: 0,
                 },
                 state: TaskState::Ready,
@@ -448,7 +500,7 @@ impl Task {
         self.kstack.top()
     }
     fn arm(&mut self, entry: usize) {
-        unsafe { fxsave_current(&mut self.inner.get_mut().ctx.fx) };
+        unsafe { save_current(&mut self.inner.get_mut().ctx.fx) };
         let base = self.kstack.top().as_u64() - 8 * 8;
         let slots = base as *mut u64;
         unsafe {
@@ -461,7 +513,7 @@ impl Task {
     }
     pub fn boot_current(name: &'static str, proc: Arc<Process>) -> Self {
         let mut task = Task::new(name, proc).expect("task alloc failed");
-        unsafe { fxsave_current(&mut task.inner.get_mut().ctx.fx) };
+        unsafe { save_current(&mut task.inner.get_mut().ctx.fx) };
         task
     }
     pub fn kernel_thread(name: &'static str, proc: Arc<Process>, f: Payload) -> Self {
@@ -492,7 +544,7 @@ impl Task {
     }
     pub(crate) fn switch_into(&self) {
         static mut DUMMY: SwitchFrame = SwitchFrame {
-            fx: [0; 512],
+            fx: [0; 1152],
             rsp: 0,
         };
         unsafe { __paparaci_switch(core::ptr::addr_of_mut!(DUMMY), &(*self.inner.get()).ctx) };

@@ -20,6 +20,7 @@ mod memory;
 mod nic;
 mod sched;
 mod serial;
+mod simd;
 mod syscall;
 mod task;
 mod tcp;
@@ -36,6 +37,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     let mut mapper = memory::init(boot_info);
     allocator::init(&mut mapper).expect("heap init failed");
     uar::init();
+    simd::init();
     memory::init_pat();
     vga::remap_high();
     serial_println!(
