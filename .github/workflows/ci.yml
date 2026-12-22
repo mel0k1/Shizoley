@@ -116,6 +116,16 @@ jobs:
           grep -qF "[uardemo] unmapped pointer -> -1 (fault recovered)" serial.log
           grep -qF "[uardemo] kernel-half + overflow rejected, bad pointers rejected, all ok" serial.log
 
+      - name: upload artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-failure
+          path: |
+            serial.log
+            kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin
+          if-no-files-found: ignore
+
   userspace:
     name: userspace (c++)
     runs-on: ubuntu-24.04
@@ -132,3 +142,11 @@ jobs:
 
       - name: cppcheck
         run: cppcheck --enable=warning --error-exitcode=1 --std=c++20 userspace/src userspace/programs
+
+      - name: upload artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: userspace-failure
+          path: userspace/build
+          if-no-files-found: ignore
