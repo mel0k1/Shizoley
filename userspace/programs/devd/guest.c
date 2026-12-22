@@ -769,7 +769,7 @@ static void process_frame(volatile const u8 *pkt, u16 len, u8 *seg) {
         return;
     }
     if (pkt[23] == 6) {
-        u8 f[1600];
+        u8 f[1600] = {0};
         u32 n = len;
         if (n > 1600) {
             n = 1600;
