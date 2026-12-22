@@ -49,12 +49,17 @@ impl BitmapFrames {
     }
     fn alloc(&mut self) -> Option<PhysFrame<Size4KiB>> {
         let total = self.total_bits() as usize;
-        for off in 0..total {
-            let i = (self.cursor + off) % total;
-            if self.bits[i / 64] & (1 << (i % 64)) != 0 {
+        let start_word = self.cursor / 64;
+        for w_off in 0..BITMAP_WORDS {
+            let word_idx = (start_word + w_off) % BITMAP_WORDS;
+            let base_bit = if w_off == 0 { self.cursor % 64 } else { 0 };
+            let w = self.bits[word_idx] | ((1u64 << base_bit) - 1);
+            if w == u64::MAX {
                 continue;
             }
-            self.bits[i / 64] |= 1 << (i % 64);
+            let first = w.trailing_ones();
+            let i = word_idx * 64 + first as usize;
+            self.bits[word_idx] |= 1 << first;
             self.cursor = (i + 1) % total;
             let addr = (self.base / FRAME_SIZE + i as u64) * FRAME_SIZE;
             return Some(PhysFrame::containing_address(PhysAddr::new(addr)));
