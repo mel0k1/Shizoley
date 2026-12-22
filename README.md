@@ -15,11 +15,7 @@
 
 ## Что это
 
-Shizoley - хобби-операционная система микроядерного типа. Ядро Paparaci (Rust, no_std) держит только привилегированный минимум: загрузку, таблицы страниц, прерывания, syscall-интерфейс и вход в ring 3. Драйверы, сервисы и программы - окружение на C++20, которое исполняется в user mode и общается с ядром через узкий syscall-интерфейс на инструкции `syscall`.
-
-Ядро названо в честь папарацци не случайно: Paparaci следит за всем, что происходит на машине, - вместо фотографий он выдаёт page fault'ы.
-
-### Архитектура
+Shizoley - хобби-ОС микроядерного типа. Ядро Paparaci (Rust, no_std) держит минимум привилегированного: загрузку, таблицы страниц, прерывания, syscall-интерфейс и вход в ring 3. Драйверы, сервисы и программы живут в user mode на C++20 и общаются с ядром через узкий syscall-интерфейс на инструкции `syscall`. Название ядру дало слово «папарацци»: вместо фотографий Paparaci выдаёт page fault'ы.
 
 ```
 +----------------------------+  ring 3
@@ -90,8 +86,9 @@ Shizoley/
 │   │                        # ps, kill, sleeper, fuxdemo, uardemo,
 │   │                        # shmdemo, shmpeer, capsdemo, capsuser,
 │   │                        # gdemo, gdemo64, devd
-│   └── link.ld              # фиксация образа на 0x400000
+│   └── link.ld              # фиксация образа на 0x18000000
 ├── docs/                    # сравнение с managarm/Veda
+├── ROADMAP.md               # план улучшений
 └── .github/workflows/       # CI: сборка, линт, smoke-прогон в QEMU
 ```
 
@@ -120,9 +117,9 @@ cmake --build userspace/build
 cd kernel && cargo run
 ```
 
-Полный круг гипервизора - только под KVM: `make run-kvm` (`-enable-kvm -cpu host`, гость L2 печатает «VEDA VMX OK» в serial, devd поднимает драйвер-VM с e1000 и сетевым стеком). Под чистым TCG ядро честно рапортует `vmx unavailable` - этот graceful-путь и проверяет CI. UDP-эхо гостя на порту 4242 доступно с хоста через hostfwd: `echo hello | nc -u -w1 127.0.0.1 4242`.
+Полный круг гипервизора требует KVM: `make run-kvm` (`-enable-kvm -cpu host`). Гость L2 печатает «VEDA VMX OK» в serial, devd поднимает драйвер-VM с e1000 и сетевым стеком. Под чистым TCG ядро честно рапортует `vmx unavailable` - этот graceful-путь и проверяет CI. UDP-эхо гостя на порту 4242 доступно с хоста через hostfwd: `echo hello | nc -u -w1 127.0.0.1 4242`.
 
-Как устроен boot-сценарий: ядро поднимает heap и MSRs, `main` становится задачей 0, рядом стартует kernel-поток `heartbeat`. build.rs кладёт все `programs/*` в ustar-initrd, `spawn_process("init")` раскладывает ELF в свежее адресное пространство и ставит процесс в очередь. init в ring 3 создаёт потоки, спавнит hello и сервисы, гоняет ping-pong по mailbox, раздаёт capability-гранты и вычитывает события очереди обычными load'ами, спя на doorbell между пачками. Последний поток гасит процесс, жнец освобождает кадры и печатает коды выходов. Page fault из ring 3 убивает только провинившуюся задачу, ядро живёт.
+При загрузке ядро поднимает heap и MSRs, `main` становится задачей 0, build.rs кладёт все `programs/*` в ustar-initrd, и планировщик стартует `init` в ring 3. init спавнит сервисы, гоняет ping-pong по mailbox и вычитывает события очереди. Page fault из ring 3 убивает только провинившуюся задачу, ядро живёт.
 
 ## Syscall ABI
 
@@ -173,9 +170,9 @@ cd kernel && cargo run
 
 Права на тип объекта (битмаска): очередь - `POST=1`, `WAIT=2`, `KICK=4`, `LISTEN=8`, `SIGNAL=16`, `GRANT=32`; гость - `GRUN=1`, `GMAP=2`, `GMODE=4`, `GPI=8`, `GDESTROY=16`, `GGRANT=32`, `GDEV=64`; подарок - `ZMAP=1`, `ZDONE=2`; memory-объект - `MMAP_R=1`, `MMAP_W=2`, `MGRANT=4`.
 
-Хэндл - это capability в единой таблице объектов: негадуемый токен, привязанный к процессу-держателю и указывающий на тип+id объекта ядра. Токены передаются по IPC байтами, ядро в передаче не участвует. `cap_grant` производит дочерний хэндл (подмножество бит), `cap_revoke` снимает поддерево дериваций, `would_cycle` отказывает гранту, который вернул бы право держателю предка.
+Хэндл - capability в единой таблице объектов: негадуемый токен, привязанный к процессу-держателю и указывающий на тип+id объекта ядра. Токены передаются по IPC байтами, ядро в передаче не участвует. `cap_grant` производит дочерний хэндл (подмножество бит), `cap_revoke` снимает поддерево дериваций, `would_cycle` отказывает гранту, который вернул бы право держателю предка.
 
-Механика syscall'а: `EFER.SCE`, `STAR` (kernel `0x08`/`0x10`, user `0x18`/`0x20`), `LSTAR` на трамплин, `SFMASK` сбрасывает TF/IF/DF/IOPL/NT. Трамплин переключается на kernel-стек текущей задачи, сохраняет GPR и user RSP, вызывает диспетчер на Rust и возвращается `sysretq`. Прерывания из ring 3 обслуживаются через `TSS.RSP0`, который планировщик ретаргетит на kernel-стек запускаемой задачи.
+Механика syscall'а: `EFER.SCE`, `STAR` (kernel `0x08`/`0x10`, user `0x18`/`0x20`), `LSTAR` на трамплин, `SFMASK` сбрасывает TF/IF/DF/IOPL/NT. Трамплин переключается на kernel-стек текущей задачи, сохраняет GPR и user RSP, вызывает диспетчер на Rust и возвращается `iretq` с реальными дескрипторами. Прерывания из ring 3 обслуживаются через `TSS.RSP0`, который планировщик ретаргетит на kernel-стек запускаемой задачи.
 
 ## История версий
 
@@ -196,6 +193,7 @@ cd kernel && cargo run
 - v0.21.0 - RX-кольцо гостя, ARP-ответчик и ICMP-эхо в госте, host-smoke под TCG в CI
 - v0.22.0 - UDP-эхо гостя на порту 4242, DHCP-круг host-smoke, hostfwd для KVM
 - v0.23.0 - TCP-клиент в госте: конечный автомат с RTO-ретранмитами и backoff, эхо через `guestfwd cmd:cat`, гость сам ARP'ит и пингует
+- v0.23.1 - кодировка EPTP вернулась к SDM (memtype в битах 2:0, walk length в битах 5:3; гости снова работают под KVM), восстановлен Makefile, cppcheck-чистота devd, CI закреплён на ubuntu-24.04
 
 Из managarm и Veda подсмотрено: UAR/STAC-копии, kernel-process data transfer, IOMMU для гостевых устройств. Подробное сравнение реализаций - `docs/managarm-veda-vs-paparaci.md`.
 
@@ -247,30 +245,16 @@ Apache-2.0 - см. [LICENSE](LICENSE).
 
 </div>
 
-Shizoley is a hobby operating system built on a microkernel design. The Paparaci kernel (Rust, no_std) keeps only the privileged core: boot, paging, interrupts, the syscall interface and the ring 3 entry. Everything else - drivers, services, programs - is a C++20 userspace running in user mode and talking to the kernel through a narrow `syscall`-instruction interface.
+Shizoley is a hobby operating system on a microkernel design. The Paparaci kernel (Rust, no_std) keeps the privileged core: boot, paging, interrupts, the syscall interface and the ring 3 entry. Drivers, services and programs are a C++20 userspace running in user mode and talking to the kernel through the `syscall` instruction.
 
-### Status highlights
-
-- [x] per-process CR3 address spaces, threads, round-robin preemption, ELF loader, ustar initrd
-- [x] mailbox IPC, a managarm-style event queue in user memory with zero-copy gifts
-- [x] one capability table for every kernel object kind: grants, cascading revoke, would_cycle
-- [x] futex over the doorbell, ring-3 services: fsd, rtcd, timed, consoled, ps/kill
-- [x] UAR/STAC copies: a #PF inside the copy window rewinds RIP, a bad user pointer costs -1, not the kernel
-- [x] hypervisor: VMCS, EPT and VPID, unrestricted real-mode and long-mode guests, preemption timer, 2 MiB EPT leaves, posted interrupts behind an apicv gate
-- [x] device assignment: VT-d domains mirroring the guest EPT, device BARs as UC through EMT
-- [x] driver VM: the guest runs a real e1000 TX/RX driver and takes the NIC interrupt
-- [x] guest networking: ARP, ICMP, a UDP echo on port 4242 and a TCP client with RTO retransmissions; the same round runs as a host smoke under TCG in CI
-
-### Build and run
+Status: per-process CR3 address spaces and threads, round-robin preemption, ELF loader, ustar initrd, mailbox IPC, a managarm-style event queue with zero-copy gifts, one capability table for every kernel object kind, futex over the doorbell, ring-3 services, UAR/STAC copies with fault recovery, a hypervisor (VMCS, EPT, VPID, long-mode guests, posted interrupts), device assignment through VT-d, and guest networking (ARP, ICMP, UDP echo, a TCP client with RTO retransmissions) proven by a host smoke under TCG in CI.
 
 ```bash
-cd kernel
-cargo bootimage      # bootable image
+cd kernel && cargo bootimage        # bootable image
 cmake -S userspace -B userspace/build && cmake --build userspace/build
-
-cd kernel && cargo run   # TCG; make run-kvm for the full VMX round
+cd kernel && cargo run              # TCG; make run-kvm for the full VMX round
 ```
 
-The syscall ABI, the capability model and the hypervisor details are documented in the Russian section above. `docs/managarm-veda-vs-paparaci.md` compares this implementation with managarm and Veda.
+The syscall ABI, the capability model and the hypervisor details are documented in the Russian section above. `docs/managarm-veda-vs-paparaci.md` compares this implementation with managarm and Veda. `ROADMAP.md` lists what comes next.
 
 Apache-2.0 - see [LICENSE](LICENSE).
