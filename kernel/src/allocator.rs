@@ -138,7 +138,6 @@ pub fn init(mapper: &mut impl Mapper<Size4KiB>) -> Result<(), MapToError<Size4Ki
     let last_page = Page::containing_address(start + HEAP_SIZE - 1u64);
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
     for page in Page::range_inclusive(first_page, last_page) {
-        memory::set_atag(memory::T_HEAP);
         let frame = memory::alloc_frame().ok_or(MapToError::FrameAllocationFailed)?;
         unsafe {
             mapper

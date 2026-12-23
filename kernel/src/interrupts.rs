@@ -127,22 +127,6 @@ extern "x86-interrupt" fn page_fault_handler(
     use x86_64::registers::control::Cr2;
     let fault_addr = x86_64::VirtAddr::new(Cr2::read_raw());
     let from_user = stack_frame.code_segment.rpl() == PrivilegeLevel::Ring3;
-    {
-        let mut b = *b"[PF addr=0000000000000000 cr3=0000000000000000 err=0000 rip=0000000000000000]\r\n";
-        let hex = |v: u64, out: &mut [u8]| {
-            const H: &[u8; 16] = b"0123456789abcdef";
-            for i in 0..16 {
-                out[i] = H[((v >> (4 * (15 - i))) & 0xF) as usize];
-            }
-        };
-        let cr3: u64;
-        unsafe { core::arch::asm!("mov {r}, cr3", r = out(reg) cr3, options(nomem, nostack, preserves_flags)) };
-        hex(cr3, &mut b[30..46]);
-        hex(stack_frame.instruction_pointer.as_u64(), &mut b[60..76]);
-        hex(error_code.bits(), &mut b[31..47]);
-        hex(stack_frame.instruction_pointer.as_u64(), &mut b[52..68]);
-        crate::serial::raw_com1(&b);
-    }
     if !from_user {
         if let Some(recovery) = crate::uar::recovery_rip(stack_frame.instruction_pointer.as_u64()) {
             unsafe {

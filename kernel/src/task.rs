@@ -29,9 +29,7 @@ impl AddressSpace {
         }
     }
     pub fn new_user() -> Result<Self, &'static str> {
-        memory::set_atag(memory::T_PT);
         let root = memory::alloc_frame().ok_or("no frames for user pml4")?;
-        memory::retag(root.start_address().as_u64(), memory::T_PML4);
         unsafe { zero_frame(root) };
         let kernel_root = unsafe {
             &*(memory::phys_to_virt(Self::kernel().pml4.start_address()).as_ptr::<PageTable>())
@@ -51,7 +49,6 @@ impl AddressSpace {
                 e
             };
         }
-        memory::set_atag(memory::T_MISC);
         Ok(AddressSpace { pml4: root })
     }
     fn copy_table(entry: &PageTableEntry) -> Option<PhysFrame<Size4KiB>> {
@@ -269,7 +266,6 @@ impl AddressSpace {
     }
     // BIT_9 leaves are kernel-owned, never freed here
     pub fn teardown(&mut self) -> u64 {
-        memory::set_dtag(memory::T_TD);
         let mut freed = 0u64;
         unsafe {
             let root: &mut PageTable =
@@ -279,19 +275,18 @@ impl AddressSpace {
                 if !e.flags().contains(PageTableFlags::PRESENT) {
                     continue;
                 }
-                freed += free_subtree(&e, 4, (i as u64) << 39);
+                freed += free_subtree(&e, 4);
                 root[i] = PageTableEntry::new();
             }
         }
         if memory::dealloc_frame(self.pml4) {
             freed += 1;
         }
-        memory::set_dtag(memory::T_MISC);
         freed
     }
 
 }
-unsafe fn free_subtree(entry: &PageTableEntry, level: u8, va: u64) -> u64 {
+unsafe fn free_subtree(entry: &PageTableEntry, level: u8) -> u64 {
     if !entry.flags().contains(PageTableFlags::PRESENT)
         || entry.flags().contains(PageTableFlags::BIT_9)
     {
@@ -300,15 +295,10 @@ unsafe fn free_subtree(entry: &PageTableEntry, level: u8, va: u64) -> u64 {
     if level > 1 && !entry.flags().contains(PageTableFlags::HUGE_PAGE) {
         let mut freed = 0u64;
         let table: &PageTable = &*(memory::phys_to_virt(entry.addr()).as_ptr());
-        let shift = 12 + 9 * (level as u64 - 2);
         for i in 0..512 {
-            freed += free_subtree(&table[i], level - 1, va | ((i as u64) << shift));
+            freed += free_subtree(&table[i], level - 1);
         }
-        let taddr = entry.addr().as_u64();
-        let kernel_owned = entry.flags().contains(PageTableFlags::BIT_9)
-            || memory::tag_of(taddr) == memory::T_KERN;
-        if kernel_owned {
-        } else if memory::dealloc_frame(PhysFrame::containing_address(entry.addr())) {
+        if memory::dealloc_frame(PhysFrame::containing_address(entry.addr())) {
             freed += 1;
         }
         return freed;
@@ -318,7 +308,6 @@ unsafe fn free_subtree(entry: &PageTableEntry, level: u8, va: u64) -> u64 {
         && !f.contains(PageTableFlags::BIT_9)
         && memory::dealloc_frame(PhysFrame::containing_address(entry.addr()))
     {
-        let _ = va;
         return 1;
     }
     0
@@ -353,24 +342,6 @@ impl Process {
         }
     }
     pub fn switch(&self) {
-        let a = self.pml4.start_address().as_u64();
-        let t = crate::memory::tag_of(a);
-        if t != crate::memory::T_PML4 && t != crate::memory::T_KERN {
-            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-            if N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 20 {
-                let mut b = *b"!! CR3-BAD pid 00 pml4 0000000000000000 tag 00\r\n";
-                const H: &[u8; 16] = b"0123456789abcdef";
-                let pid = self.id;
-                b[16] = b'0' + (pid % 10) as u8;
-                b[15] = b'0' + ((pid / 10) % 10) as u8;
-                for i in 0..16 {
-                    b[23 + i] = H[((a >> (4 * (15 - i))) & 0xF) as usize];
-                }
-                b[45] = b'0' + t % 10;
-                b[44] = b'0' + t / 10;
-                crate::serial::raw_com1(&b);
-            }
-        }
         unsafe { Cr3::write(self.pml4, Cr3Flags::empty()) };
     }
 }

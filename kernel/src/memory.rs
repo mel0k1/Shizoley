@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use bootloader::bootinfo::{BootInfo, MemoryMap, MemoryRegionType};
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::{Mutex, Once};
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::page_table::PageTableEntry;
@@ -37,11 +37,6 @@ impl BitmapFrames {
             return;
         }
         self.bits[idx as usize / 64] |= 1 << (idx % 64);
-        if let Some(ti) = tag_idx(frame_no * FRAME_SIZE) {
-            unsafe {
-                *tags_ptr().add(ti) = T_KERN;
-            }
-        }
     }
     fn mark_free(&mut self, frame_no: u64) {
         let Some(idx) = frame_no.checked_sub(self.base / FRAME_SIZE) else {
@@ -67,17 +62,6 @@ impl BitmapFrames {
             self.bits[word_idx] |= 1 << first;
             self.cursor = (i + 1) % total;
             let addr = (self.base / FRAME_SIZE + i as u64) * FRAME_SIZE;
-            let t = ATAG.load(Ordering::Relaxed);
-            if let Some(ti) = tag_idx(addr) {
-                unsafe {
-                    let p = tags_ptr();
-                    let was = *p.add(ti);
-                    if was != T_FREE {
-                        frprint(b'!', addr, was, t);
-                    }
-                    *p.add(ti) = t;
-                }
-            }
             return Some(PhysFrame::containing_address(PhysAddr::new(addr)));
         }
         None
@@ -107,17 +91,6 @@ impl BitmapFrames {
                         let i = (cand + k) as usize;
                         self.bits[i / 64] |= 1 << (i % 64);
                         let addr = (first_fno + cand + k) * FRAME_SIZE;
-                        let t = ATAG.load(Ordering::Relaxed);
-                        if let Some(ti) = tag_idx(addr) {
-                            unsafe {
-                                let p = tags_ptr();
-                                let was = *p.add(ti);
-                                if was != T_FREE {
-                                    frprint(b'!', addr, was, t);
-                                }
-                                *p.add(ti) = t;
-                            }
-                        }
                         v.push(PhysFrame::containing_address(PhysAddr::new(addr)));
                     }
                     self.cursor = ((cand + count) % total) as usize;
@@ -134,92 +107,14 @@ impl BitmapFrames {
             Some(i) if i < self.total_bits() => i as usize,
             _ => return false,
         };
-        let addr = frame_no * FRAME_SIZE;
         if self.bits[idx / 64] & (1 << (idx % 64)) == 0 {
-            frprint(b'?', addr, DTAG.load(Ordering::Relaxed), 0);
             return false;
-        }
-        if let Some(ti) = tag_idx(addr) {
-            unsafe {
-                let p = tags_ptr();
-                let was = *p.add(ti);
-                if was == T_KERN {
-                    frprint(b'K', addr, DTAG.load(Ordering::Relaxed), was);
-                }
-                *p.add(ti) = T_FREE;
-            }
         }
         self.bits[idx / 64] &= !(1 << (idx % 64));
         true
     }
 }
 static FRAMES: Mutex<Option<BitmapFrames>> = Mutex::new(None);
-pub const T_FREE: u8 = 0;
-pub const T_KERN: u8 = 1;
-pub const T_PML4: u8 = 2;
-pub const T_PT: u8 = 3;
-pub const T_UREL: u8 = 4;
-pub const T_HEAP: u8 = 5;
-pub const T_DMA: u8 = 6;
-pub const T_NET: u8 = 7;
-pub const T_NIC: u8 = 8;
-pub const T_IOMMU: u8 = 9;
-pub const T_VMX: u8 = 10;
-pub const T_EQ: u8 = 11;
-pub const T_MEMOBJ: u8 = 12;
-pub const T_MISC: u8 = 13;
-pub const T_TD: u8 = 14;
-const NFRAMES: usize = BITMAP_WORDS * 64;
-static mut TAGS: [u8; NFRAMES] = [0u8; NFRAMES];
-static TBASE: AtomicU64 = AtomicU64::new(0);
-static ATAG: AtomicU8 = AtomicU8::new(T_MISC);
-static DTAG: AtomicU8 = AtomicU8::new(T_MISC);
-pub fn set_atag(t: u8) {
-    ATAG.store(t, Ordering::Relaxed);
-}
-pub fn set_dtag(t: u8) {
-    DTAG.store(t, Ordering::Relaxed);
-}
-fn tag_idx(addr: u64) -> Option<usize> {
-    let base = TBASE.load(Ordering::Relaxed);
-    let fno = addr / FRAME_SIZE;
-    let idx = fno.checked_sub(base / FRAME_SIZE)?;
-    if idx >= NFRAMES as u64 {
-        None
-    } else {
-        Some(idx as usize)
-    }
-}
-unsafe fn tags_ptr() -> *mut u8 {
-    core::ptr::addr_of_mut!(TAGS) as *mut u8
-}
-fn frprint(op: u8, addr: u64, t1: u8, t2: u8) {
-    let mut b = *b"[FR] x a=0000000000000000 t=00 n=00\r\n";
-    const H: &[u8; 16] = b"0123456789abcdef";
-    for i in 0..16 {
-        b[9 + i] = H[((addr >> (4 * (15 - i))) & 0xF) as usize];
-    }
-    b[5] = op;
-    b[28] = b'0' + t1 / 10;
-    b[29] = b'0' + t1 % 10;
-    b[33] = b'0' + t2 / 10;
-    b[34] = b'0' + t2 % 10;
-    crate::serial::raw_com1(&b);
-}
-pub fn retag(addr: u64, tag: u8) {
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        if let Some(idx) = tag_idx(addr) {
-            unsafe {
-                *tags_ptr().add(idx) = tag;
-            }
-        }
-    })
-}
-pub fn tag_of(addr: u64) -> u8 {
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        tag_idx(addr).map(|idx| unsafe { *tags_ptr().add(idx) }).unwrap_or(T_KERN)
-    })
-}
 pub fn init(boot_info: &'static BootInfo) -> OffsetPageTable<'static> {
     let phys_offset = boot_info.physical_memory_offset;
     PHYS_OFFSET.call_once(|| phys_offset);
@@ -256,7 +151,6 @@ fn init_bitmap(map: &MemoryMap) {
         serial_log("[memory] ram beyond bitmap limit stays unused");
         max_frame = min_frame + covered;
     }
-    TBASE.store(min_frame * FRAME_SIZE, Ordering::Relaxed);
     let mut bm = BitmapFrames::new(min_frame * FRAME_SIZE);
     for region in map.iter() {
         if region.region_type != MemoryRegionType::Usable {

@@ -8,7 +8,6 @@ use x86_64::structures::paging::PhysFrame;
 use x86_64::PhysAddr;
 pub const OP_NETD_TICK: u32 = 7;
 const ICR: usize = 0x00C0;
-const IMS: usize = 0x00D0;
 const IMC: usize = 0x00D8;
 const RCTL: usize = 0x0100;
 const CTRL: usize = 0x0000;
@@ -24,7 +23,6 @@ const TDLEN: usize = 0x3808;
 const TDH: usize = 0x3810;
 const TDT: usize = 0x3818;
 const TCTL: usize = 0x0400;
-const TGPT: usize = 0x40D4;
 const RAL: usize = 0x5400;
 const RAH: usize = 0x5404;
 const NDESC: usize = 8;
@@ -143,7 +141,6 @@ fn rx_frame_addr(bufs: &[PhysFrame], slot: usize) -> PhysAddr {
     frame + (slot % 2 * RXBUF_SIZE) as u64
 }
 fn teardown(net: Net) {
-    crate::memory::set_dtag(crate::memory::T_NET);
     let regs = Regs(net.regs.0);
     regs.wr(IMC, 0xFFFF_FFFF);
     regs.wr(RCTL, 0);
@@ -215,7 +212,6 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
     };
     let regs_virt = crate::memory::map_mmio(bar, 32);
     let regs = Regs(regs_virt.as_u64() as usize);
-    crate::memory::set_atag(crate::memory::T_NET);
     regs.wr(IMC, 0xFFFF_FFFF);
     regs.wr(ICR, 0xFFFF_FFFF);
     regs.wr(TCTL, 0);
@@ -293,7 +289,6 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
     regs.wr(TDH, 0);
     regs.wr(TDT, 0);
     regs.wr(TCTL, 0x0003_F0FA);
-    crate::memory::set_atag(crate::memory::T_MISC);
     Ok(Net {
         regs,
         sid,

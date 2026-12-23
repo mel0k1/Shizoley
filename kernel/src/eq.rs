@@ -592,7 +592,6 @@ const ZMAX_PAGES: usize = 64;
 struct ZGift {
     gid: u64,
     owner: Arc<Process>,
-    from_pid: u64,
     frames: Vec<PhysFrame<Size4KiB>>,
     bytes: u64,
     mapped_va: u64,
@@ -655,7 +654,6 @@ pub fn zpost(handle: u64, uaddr: u64, len: u64) -> i64 {
     GIFTS.lock().push(ZGift {
         gid,
         owner: eq.owner.clone(),
-        from_pid: cur.proc.id,
         frames,
         bytes: len,
         mapped_va: 0,
@@ -785,7 +783,6 @@ fn zfree_gift(g: &ZGift, why: &str) {
     }
     let n = g.frames.len();
     for f in g.frames.iter() {
-        memory::set_dtag(memory::T_EQ);
         memory::dealloc_frame(*f);
     }
     serial_println!("[eq] zcopy: gift {} {} ({} pages freed)", g.gid, why, n);

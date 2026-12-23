@@ -428,7 +428,6 @@ impl Domain {
         })
     }
     fn bare(id: u16, u: &Unit) -> Option<Domain> {
-        crate::memory::set_atag(crate::memory::T_IOMMU);
         let root = crate::memory::alloc_frame()?;
         unsafe { zero_frame(root) };
         publish();
@@ -448,7 +447,6 @@ impl Domain {
         for level in (1..self.levels).rev() {
             let e = &mut page_table(walk)[index(gpa, level)];
             if *e & (SL_READ | SL_WRITE) == 0 {
-                crate::memory::set_atag(crate::memory::T_IOMMU);
                 let Some(t) = crate::memory::alloc_frame() else {
                     return false;
                 };

@@ -1019,7 +1019,6 @@ pub fn guest_create(pages: u64) -> i64 {
         }
         return -1;
     }
-    memory::set_atag(memory::T_VMX);
     let Some(vmcs) = memory::alloc_frame() else {
         for f in &ram {
             memory::dealloc_frame(*f);
@@ -1950,7 +1949,6 @@ pub fn guest_destroy(handle: u64) -> i64 {
         }
     }
     for f in &g.ram {
-        memory::set_dtag(memory::T_VMX);
         if memory::dealloc_frame(*f) {
             freed += 1;
         }
