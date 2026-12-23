@@ -1896,6 +1896,7 @@ pub fn guest_device_attach(handle: u64, sid: u64) -> i64 {
         );
         g.domain = Some(dom);
     }
+    crate::net::release_for_guest(sid as u16);
     match g.domain.as_mut().unwrap().attach(sid as u16) {
         true => 0,
         false => -1,

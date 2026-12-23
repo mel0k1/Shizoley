@@ -212,7 +212,10 @@ pub fn map_mmio(phys: u64, pages: u64) -> VirtAddr {
     let base = phys - off;
     let total = (off + pages * 4096).div_ceil(4096);
     let start = NEXT_MMIO.fetch_add(total * 4096, Ordering::AcqRel);
-    let mut mapper = unsafe { OffsetPageTable::new(active_pml4(phys_offset()), phys_offset()) };
+    let kernel_root = KERNEL_PML4.get().copied().expect("kernel pml4 not set");
+    let root_virt = phys_to_virt(kernel_root.start_address());
+    let mut mapper =
+        unsafe { OffsetPageTable::new(&mut *(root_virt.as_mut_ptr::<PageTable>()), phys_offset()) };
     let flags = PageTableFlags::PRESENT
         | PageTableFlags::WRITABLE
         | PageTableFlags::NO_EXECUTE
@@ -237,22 +240,28 @@ unsafe impl FrameAllocator<Size4KiB> for GlobalFrames {
     }
 }
 pub fn alloc_frame() -> Option<PhysFrame<Size4KiB>> {
-    let mut guard = FRAMES.lock();
-    guard.as_mut()?.alloc()
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut guard = FRAMES.lock();
+        guard.as_mut()?.alloc()
+    })
 }
 pub fn alloc_frames_aligned(count: u64, align: u64) -> Option<Vec<PhysFrame<Size4KiB>>> {
-    let mut guard = FRAMES.lock();
-    guard.as_mut()?.alloc_run(count, align)
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut guard = FRAMES.lock();
+        guard.as_mut()?.alloc_run(count, align)
+    })
 }
 pub fn dealloc_frame(frame: PhysFrame<Size4KiB>) -> bool {
-    let mut guard = FRAMES.lock();
-    match guard.as_mut() {
-        Some(bm) => bm.free(frame),
-        None => false,
-    }
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut guard = FRAMES.lock();
+        match guard.as_mut() {
+            Some(bm) => bm.free(frame),
+            None => false,
+        }
+    })
 }
 pub fn frames_used() -> u64 {
-    let guard = FRAMES.lock();
+    let guard = x86_64::instructions::interrupts::without_interrupts(|| FRAMES.lock());
     let Some(bm) = guard.as_ref() else {
         return 0;
     };

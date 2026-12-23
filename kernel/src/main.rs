@@ -17,6 +17,7 @@ mod iommu;
 mod ipc;
 mod memobj;
 mod memory;
+mod net;
 mod nic;
 mod sched;
 mod serial;
@@ -30,8 +31,10 @@ mod vga;
 mod vmx;
 use bootloader::{entry_point, BootInfo};
 entry_point!(kernel_main);
+static BOOT_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
-    serial_println!("[paparaci] boot");
+    let bs = BOOT_SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    serial_println!("[paparaci] boot #{}", bs);
     gdt::init();
     interrupts::init();
     let mut mapper = memory::init(boot_info);
@@ -84,6 +87,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         }
     });
     loop {
+        sched::dbg_main_alive();
         sched::reap();
         x86_64::instructions::interrupts::enable_and_hlt();
     }

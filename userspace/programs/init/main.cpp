@@ -101,8 +101,9 @@ int main() {
     println("[init] spawned devd (", static_cast<u64>(dd), ")");
     long simd = spawn("simd", 4);
     long mall = spawn("mall", 4);
+    long netd = spawn("netd", 4);
     println("[init] spawned simd (", static_cast<u64>(simd), ") mall (",
-            static_cast<u64>(mall), ")");
+            static_cast<u64>(mall), ") netd (", static_cast<u64>(netd), ")");
     request(fsd, "motd", 4, buf, sizeof(buf));
     buf[127] = '\0';
     println("[init] fsd says: ", buf);
@@ -138,6 +139,8 @@ int main() {
     request(rtcd, "time", 4, buf, sizeof(buf));
     buf[127] = '\0';
     println("[init] rtc says: ", buf);
+    long netdemo = spawn("netdemo", 7);
+    println("[init] spawned netdemo (", static_cast<u64>(netdemo), ")");
     long timed = spawn("timed", 5);
     long killp = spawn("kill", 4);
     println("[init] spawned timed (", static_cast<u64>(timed), ") kill (",
@@ -202,6 +205,12 @@ int main() {
         }
     }
     println("[init] drained ", static_cast<u64>(total), " events, bye");
+    for (int i = 0; i < 200 && !g_zcopy_ok; ++i) {
+        total += eq_drive(q, eqmem, on_event);
+        if (eq_wait(q) < 0) {
+            break;
+        }
+    }
     if (!g_zcopy_ok) {
         println("[eq] zcopy: gift never arrived");
     }

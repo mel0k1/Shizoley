@@ -13,6 +13,41 @@ pub fn _print(args: fmt::Arguments) {
         SERIAL1.lock().write_fmt(args).expect("serial print failed");
     });
 }
+pub fn raw_com1(s: &[u8]) {
+    for &b in s {
+        unsafe {
+            let lsr: u8;
+            core::arch::asm!(
+                "in al, dx",
+                lateout("al") lsr,
+                in("dx") 0x3FDu16,
+                options(nomem, nostack)
+            );
+            if lsr & 0x20 == 0 {
+                for _ in 0..2000 {
+                    core::arch::asm!("pause", options(nomem, nostack));
+                    let x: u8;
+                    core::arch::asm!(
+                        "in al, dx",
+                        lateout("al") x,
+                        in("dx") 0x3FDu16,
+                        options(nomem, nostack)
+                    );
+                    if x & 0x20 != 0 {
+                        break;
+                    }
+                }
+            }
+            core::arch::asm!(
+                "out dx, al",
+                in("al") b,
+                in("dx") 0x3F8u16,
+                options(nomem, nostack)
+            );
+        }
+    }
+}
+
 pub fn put_byte(b: u8) {
     interrupts::without_interrupts(|| {
         let bytes: &[u8] = if b == b'\n' { b"\r\n" } else { &[b] };

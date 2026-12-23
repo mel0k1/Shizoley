@@ -108,8 +108,10 @@ fn map_initrd(aspace: &mut task::AddressSpace) -> Result<(), &'static str> {
     Ok(())
 }
 pub fn spawn_process(name: &str) -> Option<u64> {
+    crate::serial::raw_com1(b"[spawn] A\r\n");
     let image = initrd::lookup(name)?;
     let mut aspace = task::AddressSpace::new_user().ok()?;
+    crate::serial::raw_com1(b"[spawn] B\r\n");
     let loaded = match elf::load(image, &mut aspace) {
         Ok(l) => l,
         Err(e) => {
@@ -132,6 +134,7 @@ pub fn spawn_process(name: &str) -> Option<u64> {
             }
         }
     }
+    crate::serial::raw_com1(b"[spawn] C\r\n");
     if map_zeroed_range(&mut aspace, USER_STACK_BASE, USER_STACK_TOP, "user stack").is_err() {
         aspace.teardown();
         return None;
@@ -141,6 +144,7 @@ pub fn spawn_process(name: &str) -> Option<u64> {
         aspace.teardown();
         return None;
     }
+    crate::serial::raw_com1(b"[spawn] D\r\n");
     let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
     let proc = Arc::new(task::Process::new(pid, name, aspace));
     ipc::register(&proc);

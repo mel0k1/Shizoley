@@ -101,6 +101,14 @@ fn switch_to(next: Arc<Task>) {
     prev.switch_from(&next);
 }
 pub(crate) fn switch_away_parked() -> bool {
+    {
+        static IN_DBG: core::sync::atomic::AtomicU64 =
+            core::sync::atomic::AtomicU64::new(0);
+        let n = IN_DBG.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 40 {
+            serial_println!("[sched] parked-in #{} pid {}", n, CURRENT.lock().as_ref().map(|t| t.proc.id).unwrap_or(9));
+        }
+    }
     let next = pop_ready();
     let Some(next) = next else {
         return false;
@@ -112,9 +120,34 @@ pub(crate) fn switch_away_parked() -> bool {
     next.inner().state = TaskState::Running;
     crate::syscall::enter_task(next.kstack_top().as_u64(), next.inner().user_rsp_saved);
     crate::gdt::set_rsp0(next.kstack_top());
+    {
+        static SW_DBG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let n = SW_DBG.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 40 {
+            let cr3: u64;
+            unsafe {
+                core::arch::asm!("mov {r}, cr3", r = out(reg) cr3, options(nomem, nostack, preserves_flags))
+            };
+            serial_println!(
+                "[sched] sw #{} {}->{} cur {:#x} load {:#x}",
+                n,
+                prev.proc.id,
+                next.proc.id,
+                cr3,
+                next.proc.pml4.start_address().as_u64()
+            );
+        }
+    }
+    crate::serial::raw_com1(b"[sw] pre-switch\r\n");
     next.proc.switch();
+    crate::serial::raw_com1(b"[sw] cr3-loaded\r\n");
     prev.switch_from(&next);
+    crate::serial::raw_com1(b"[sw] ctx-restored\r\n");
     true
+}
+
+pub fn dbg_main_alive() {
+    crate::serial::raw_com1(b"[main] loop\r\n");
 }
 pub fn on_tick() {
     let cur = match CURRENT.lock().clone() {
@@ -224,6 +257,7 @@ fn maybe_destroy_process(proc: &Arc<Process>) {
     crate::memobj::close_process(proc);
     crate::caps::drop_process(proc.id);
     crate::futex::drop_process(proc.id);
+    crate::net::on_process_gone(proc.id);
     let freed = proc.aspace.lock().teardown();
     serial_println!(
         "[sched] process '{}' ({}) torn down, {} frames freed",

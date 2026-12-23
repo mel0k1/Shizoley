@@ -29,8 +29,11 @@ impl AddressSpace {
         }
     }
     pub fn new_user() -> Result<Self, &'static str> {
+        crate::serial::raw_com1(b"[NU] a\r\n");
         let root = memory::alloc_frame().ok_or("no frames for user pml4")?;
+        crate::serial::raw_com1(b"[NU] b\r\n");
         unsafe { zero_frame(root) };
+        crate::serial::raw_com1(b"[NU] c\r\n");
         let kernel_root = unsafe {
             &*(memory::phys_to_virt(Self::kernel().pml4.start_address()).as_ptr::<PageTable>())
         };

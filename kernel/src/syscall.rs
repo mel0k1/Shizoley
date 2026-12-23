@@ -240,6 +240,10 @@ extern "C" fn syscall_dispatch(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u
         39 => crate::dma::nic_vec(),
         40 => crate::simd::ABI_VERSION,
         41 => crate::user::heap_grow(&cur.proc, a1),
+        42 => crate::net::attach(a1) as u64,
+        43 => crate::net::rx_drain(a1, a2) as u64,
+        44 => crate::net::tx(a1, a2) as u64,
+        45 => crate::net::rng(),
         _ => {
             println!("[paparaci] bad syscall {}", nr);
             serial_println!("[paparaci] bad syscall {}", nr);

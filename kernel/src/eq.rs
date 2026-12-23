@@ -221,6 +221,11 @@ fn resolve(token: u64, pid: u64, need: u32, what: &str) -> Option<u64> {
         }
     }
 }
+pub fn resolve_qid(token: u64, pid: u64) -> Option<u64> {
+    let qid = resolve(token, pid, caps::QLISTEN, "netd attach")?;
+    let eq = find(qid)?;
+    (eq.owner.id == pid).then_some(qid)
+}
 fn find_qid(reg: &[(u64, Arc<Eq>)], eq: &Arc<Eq>) -> u64 {
     reg.iter()
         .find(|(_, e)| Arc::ptr_eq(e, eq))

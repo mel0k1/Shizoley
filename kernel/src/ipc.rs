@@ -60,7 +60,12 @@ pub fn ps(buf: u64, max: u64) -> i64 {
     }
     n as i64
 }
+static SEND_DBG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub fn send(sender: &Arc<Task>, dest_pid: u64, buf: u64, len: u64) -> i64 {
+    let dn = SEND_DBG.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    if dn < 64 {
+        crate::serial_println!("[ipc] dbg send #{} from {} -> {}", dn, sender.proc.id, dest_pid);
+    }
     if len == 0 || len as usize > MAX_MSG {
         return -1;
     }
@@ -93,7 +98,10 @@ pub fn send(sender: &Arc<Task>, dest_pid: u64, buf: u64, len: u64) -> i64 {
                 (b.buf, b.max as usize)
             };
             // handoff writes the parked waiter's buffer
-            if data.len() <= wmax && waiter.proc.aspace.lock().write_bytes(wbuf, &data) {
+            let mut asm = waiter.proc.aspace.lock();
+            let wb = asm.write_bytes(wbuf, &data);
+            drop(asm);
+            if data.len() <= wmax && wb {
                 let t = waiter.inner();
                 t.wake_ret = from;
                 t.state = TaskState::Ready;

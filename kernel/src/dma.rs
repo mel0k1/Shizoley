@@ -116,6 +116,7 @@ pub fn nic_intx(vector: u8) {
         return;
     }
     nic_quiet();
+    crate::net::on_irq();
     if NIC_WAITING.load(Ordering::Relaxed) {
         NIC_IRQ.store(true, Ordering::Relaxed);
     }

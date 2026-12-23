@@ -122,4 +122,16 @@ long nic_vec() {
 long abi() {
     return syscall(Sys::abi);
 }
+long net_attach(long eq_handle) {
+    return syscall(Sys::net_attach, static_cast<u64>(eq_handle));
+}
+long nic_rx(void* buf, u64 max) {
+    return syscall(Sys::nic_rx, reinterpret_cast<u64>(buf), max);
+}
+long nic_tx(const void* buf, u64 len) {
+    return syscall(Sys::nic_tx, reinterpret_cast<u64>(buf), len);
+}
+u64 net_rng() {
+    return static_cast<u64>(syscall(Sys::net_rng));
+}
 }

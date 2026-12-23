@@ -102,3 +102,11 @@ target_link_options(simd PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -
 add_executable(mall programs/mall/main.cpp src/start.cpp)
 target_link_libraries(mall PRIVATE shz)
 target_link_options(mall PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
+
+add_executable(netd programs/netd/main.cpp src/start.cpp)
+target_link_libraries(netd PRIVATE shz)
+target_link_options(netd PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
+
+add_executable(netdemo programs/netdemo/main.cpp src/start.cpp)
+target_link_libraries(netdemo PRIVATE shz)
+target_link_options(netdemo PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/link.ld)

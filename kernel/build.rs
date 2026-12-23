@@ -166,6 +166,7 @@ fn compile(cxx: &str, inc: &Path, unit: &Path, obj: &Path) -> PathBuf {
         .args([
             "-std=c++20",
             "-march=x86-64",
+            "-mstackrealign",
             "-ffreestanding",
             "-fno-exceptions",
             "-fno-rtti",
