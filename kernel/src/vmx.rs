@@ -567,6 +567,7 @@ pub fn init() {
     if !cpu_has_vmx() {
         serial_println!("[vmx] probe: not supported by cpu");
         println!("[vmx] probe: not supported by cpu");
+        dry_selftest();
         return;
     }
     match enter_root() {
@@ -861,164 +862,15 @@ pub fn guest_create(pages: u64) -> i64 {
         None => return -1,
     };
     let id = NEXT_GUEST.fetch_add(1, Ordering::AcqRel);
-    let aligned = if EPT2M_OK.load(Ordering::Relaxed) {
-        memory::alloc_frames_aligned(pages, TWO_MIB)
-    } else {
-        None
-    };
-    let ram = match aligned {
+    let (ram, tables, pi_desc) = match build_guest_ept(pages, &cur.proc) {
         Some(v) => v,
-        None => {
-            let mut v = Vec::new();
-            for _ in 0..pages {
-                match memory::alloc_frame() {
-                    Some(f) => v.push(f),
-                    None => {
-                        for f in &v {
-                            memory::dealloc_frame(*f);
-                        }
-                        return -1;
-                    }
-                }
-            }
-            v
-        }
+        None => return -1,
     };
-    let mut tables = Vec::new();
-    let npts = pages.div_ceil(512);
-    for _ in 0..(3 + npts + 4) {
-        match memory::alloc_frame() {
-            Some(f) => {
-                unsafe { zero_frame(f) };
-                tables.push(f);
-            }
-            None => {
-                for f in ram.iter() {
-                    memory::dealloc_frame(*f);
-                }
-                for f in &tables {
-                    memory::dealloc_frame(*f);
-                }
-                return -1;
-            }
-        }
-    }
     let ept_pml4 = tables[0];
-    let ept_pdpt = tables[1];
-    let ept_pd = tables[2];
-    let pts = &tables[3..3 + npts as usize];
-    let apic_pd = tables[3 + npts as usize];
-    let apic_pt = tables[3 + npts as usize + 1];
+    let npts = pages.div_ceil(512);
     let apic_access = tables[3 + npts as usize + 2];
     let virtual_apic = tables[3 + npts as usize + 3];
-    let mut pi_desc: Option<PhysFrame<Size4KiB>> = None;
-    if PI_ARMED.load(Ordering::Relaxed) {
-        if let Some(f) = memory::alloc_frame() {
-            unsafe { zero_frame(f) };
-            unsafe {
-                memory::phys_to_virt(f.start_address())
-                    .as_mut_ptr::<u16>()
-                    .add(17)
-                    .write_volatile(PI_VECTOR as u16);
-            }
-            pi_desc = Some(f);
-        } else {
-            serial_println!(
-                "[vmx] no frame for pi descriptor — guest runs without posted interrupts"
-            );
-        }
-    }
     let pi_desc_phys = pi_desc.map_or(0, |f| f.start_address().as_u64());
-    unsafe {
-        let wr = |frame: PhysFrame<Size4KiB>, idx: usize, val: u64| {
-            let p = memory::phys_to_virt(frame.start_address()).as_mut_ptr::<u64>();
-            p.add(idx).write_volatile(val);
-        };
-        wr(ept_pml4, 0, ept_pdpt.start_address().as_u64() | EPT_TABLE);
-        wr(ept_pdpt, 0, ept_pd.start_address().as_u64() | EPT_TABLE);
-        for (k, pt) in pts.iter().enumerate() {
-            wr(ept_pd, k, pt.start_address().as_u64() | EPT_TABLE);
-        }
-        let two_m = EPT2M_OK.load(Ordering::Relaxed);
-        let mut i = 0usize;
-        while i < ram.len() {
-            let base = ram[i].start_address().as_u64();
-            if two_m
-                && i.is_multiple_of(512)
-                && i + 512 <= ram.len()
-                && base.is_multiple_of(TWO_MIB)
-                && region_contiguous(&ram, i)
-            {
-                wr(ept_pd, i / 512, base | EPT_LEAF_2M);
-                i += 512;
-            } else {
-                let end = (((i / 512) + 1) * 512).min(ram.len());
-                for (j, rf) in ram[i..end].iter().enumerate() {
-                    wr(
-                        pts[i / 512],
-                        i % 512 + j,
-                        rf.start_address().as_u64() | EPT_LEAF,
-                    );
-                }
-                i = end;
-            }
-        }
-        wr(
-            ept_pdpt,
-            (APIC_GPA >> 30) as usize,
-            apic_pd.start_address().as_u64() | EPT_TABLE,
-        );
-        wr(
-            apic_pd,
-            ((APIC_GPA >> 21) & 0x1FF) as usize,
-            apic_pt.start_address().as_u64() | EPT_TABLE,
-        );
-        wr(
-            apic_pt,
-            ((APIC_GPA >> 12) & 0x1FF) as usize,
-            apic_access.start_address().as_u64() | EPT_R | EPT_W | EPT_WB,
-        );
-    }
-    if let Some(f) = pi_desc {
-        tables.push(f);
-    }
-    let mut mapped: u64 = 0;
-    {
-        let mut aspace = cur.proc.aspace.lock();
-        // BIT_9: teardown and zpost must never touch guest ram
-        let flags = PageTableFlags::PRESENT
-            | PageTableFlags::WRITABLE
-            | PageTableFlags::USER_ACCESSIBLE
-            | PageTableFlags::NO_EXECUTE
-            | PageTableFlags::BIT_9;
-        for (i, rf) in ram.iter().enumerate() {
-            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
-                GUEST_WINDOW + i as u64 * 0x1000,
-            ));
-            if aspace.map_user_page(page, *rf, flags).is_err() {
-                serial_println!("[vmx] guest window map failed at {}", i);
-                mapped = i as u64;
-                break;
-            }
-            mapped = i as u64 + 1;
-        }
-    }
-    if (mapped as usize) < ram.len() {
-        let mut aspace = cur.proc.aspace.lock();
-        for i in 0..mapped {
-            let page =
-                Page::<Size4KiB>::containing_address(VirtAddr::new(GUEST_WINDOW + i * 0x1000));
-            aspace.unmap_user_page(page);
-        }
-        drop(aspace);
-        for f in &ram {
-            memory::dealloc_frame(*f);
-        }
-        for f in &tables {
-            memory::dealloc_frame(*f);
-        }
-        return -1;
-    }
     let Some(vmcs) = memory::alloc_frame() else {
         for f in &ram {
             memory::dealloc_frame(*f);
@@ -1109,6 +961,256 @@ pub fn guest_create(pages: u64) -> i64 {
     let root = caps::install_root(caps::Obj::guest(id), cur.proc.id);
     root as i64
 }
+/// RAM frames + EPT tables + pi descriptor + the user-window map, all-or-nothing.
+/// Shared by guest_create (VMX present) and the dry selftest (no VMX): the
+/// guest-ownership model from acb6621 lives here — every frame comes from the
+/// bitmap pool and teardown must put all of them back.
+fn build_guest_ept(
+    pages: u64,
+    owner: &Arc<Process>,
+) -> Option<(
+    Vec<PhysFrame<Size4KiB>>,
+    Vec<PhysFrame<Size4KiB>>,
+    Option<PhysFrame<Size4KiB>>,
+)> {
+    let aligned = if EPT2M_OK.load(Ordering::Relaxed) {
+        memory::alloc_frames_aligned(pages, TWO_MIB)
+    } else {
+        None
+    };
+    let ram = match aligned {
+        Some(v) => v,
+        None => {
+            let mut v = Vec::new();
+            for _ in 0..pages {
+                match memory::alloc_frame() {
+                    Some(f) => v.push(f),
+                    None => {
+                        for f in &v {
+                            memory::dealloc_frame(*f);
+                        }
+                        return None;
+                    }
+                }
+            }
+            v
+        }
+    };
+    let mut tables = Vec::new();
+    let npts = pages.div_ceil(512);
+    for _ in 0..(3 + npts + 4) {
+        match memory::alloc_frame() {
+            Some(f) => {
+                unsafe { zero_frame(f) };
+                tables.push(f);
+            }
+            None => {
+                for f in ram.iter() {
+                    memory::dealloc_frame(*f);
+                }
+                for f in &tables {
+                    memory::dealloc_frame(*f);
+                }
+                return None;
+            }
+        }
+    }
+    let ept_pml4 = tables[0];
+    let ept_pdpt = tables[1];
+    let ept_pd = tables[2];
+    let pts = &tables[3..3 + npts as usize];
+    let apic_pd = tables[3 + npts as usize];
+    let apic_pt = tables[3 + npts as usize + 1];
+    let apic_access = tables[3 + npts as usize + 2];
+    let mut pi_desc: Option<PhysFrame<Size4KiB>> = None;
+    if PI_ARMED.load(Ordering::Relaxed) {
+        if let Some(f) = memory::alloc_frame() {
+            unsafe { zero_frame(f) };
+            unsafe {
+                memory::phys_to_virt(f.start_address())
+                    .as_mut_ptr::<u16>()
+                    .add(17)
+                    .write_volatile(PI_VECTOR as u16);
+            }
+            pi_desc = Some(f);
+        } else {
+            serial_println!(
+                "[vmx] no frame for pi descriptor — guest runs without posted interrupts"
+            );
+        }
+    }
+    unsafe {
+        let wr = |frame: PhysFrame<Size4KiB>, idx: usize, val: u64| {
+            let p = memory::phys_to_virt(frame.start_address()).as_mut_ptr::<u64>();
+            p.add(idx).write_volatile(val);
+        };
+        wr(ept_pml4, 0, ept_pdpt.start_address().as_u64() | EPT_TABLE);
+        wr(ept_pdpt, 0, ept_pd.start_address().as_u64() | EPT_TABLE);
+        for (k, pt) in pts.iter().enumerate() {
+            wr(ept_pd, k, pt.start_address().as_u64() | EPT_TABLE);
+        }
+        let two_m = EPT2M_OK.load(Ordering::Relaxed);
+        let mut i = 0usize;
+        while i < ram.len() {
+            let base = ram[i].start_address().as_u64();
+            if two_m
+                && i.is_multiple_of(512)
+                && i + 512 <= ram.len()
+                && base.is_multiple_of(TWO_MIB)
+                && region_contiguous(&ram, i)
+            {
+                wr(ept_pd, i / 512, base | EPT_LEAF_2M);
+                i += 512;
+            } else {
+                let end = (((i / 512) + 1) * 512).min(ram.len());
+                for (j, rf) in ram[i..end].iter().enumerate() {
+                    wr(
+                        pts[i / 512],
+                        i % 512 + j,
+                        rf.start_address().as_u64() | EPT_LEAF,
+                    );
+                }
+                i = end;
+            }
+        }
+        wr(
+            ept_pdpt,
+            (APIC_GPA >> 30) as usize,
+            apic_pd.start_address().as_u64() | EPT_TABLE,
+        );
+        wr(
+            apic_pd,
+            ((APIC_GPA >> 21) & 0x1FF) as usize,
+            apic_pt.start_address().as_u64() | EPT_TABLE,
+        );
+        wr(
+            apic_pt,
+            ((APIC_GPA >> 12) & 0x1FF) as usize,
+            apic_access.start_address().as_u64() | EPT_R | EPT_W | EPT_WB,
+        );
+    }
+    if let Some(f) = pi_desc {
+        tables.push(f);
+    }
+    let mut mapped: u64 = 0;
+    {
+        let mut aspace = owner.aspace.lock();
+        // BIT_9: teardown and zpost must never touch guest ram
+        let flags = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::USER_ACCESSIBLE
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::BIT_9;
+        for (i, rf) in ram.iter().enumerate() {
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
+                GUEST_WINDOW + i as u64 * 0x1000,
+            ));
+            if aspace.map_user_page(page, *rf, flags).is_err() {
+                serial_println!("[vmx] guest window map failed at {}", i);
+                mapped = i as u64;
+                break;
+            }
+            mapped = i as u64 + 1;
+        }
+    }
+    if (mapped as usize) < ram.len() {
+        let mut aspace = owner.aspace.lock();
+        for i in 0..mapped {
+            let page =
+                Page::<Size4KiB>::containing_address(VirtAddr::new(GUEST_WINDOW + i * 0x1000));
+            aspace.unmap_user_page(page);
+        }
+        drop(aspace);
+        for f in &ram {
+            memory::dealloc_frame(*f);
+        }
+        for f in &tables {
+            memory::dealloc_frame(*f);
+        }
+        return None;
+    }
+    Some((ram, tables, pi_desc))
+}
+
+#[allow(clippy::needless_range_loop)]
+fn dry_selftest() {
+    // runs before sched::init_current, so the kernel process is the owner
+    let owner = crate::sched::kernel_process();
+    let pages: u64 = 256;
+    let npts = pages.div_ceil(512);
+    let expected = (pages + 3 + npts + 4) as usize;
+    let Some((ram, tables, _pi)) = build_guest_ept(pages, &owner) else {
+        serial_println!("[vmx] selftest dry: guest build failed");
+        return;
+    };
+    let ept_pml4 = tables[0];
+    let mut bad = 0usize;
+    for (i, rf) in ram.iter().enumerate() {
+        let gpa = (i as u64) * 0x1000;
+        let i4 = ((gpa >> 39) & 511) as usize;
+        let i3 = ((gpa >> 30) & 511) as usize;
+        let i2 = ((gpa >> 21) & 511) as usize;
+        let i1 = ((gpa >> 12) & 511) as usize;
+        let e4 = ept_read(ept_pml4, i4);
+        if e4 & 1 == 0 {
+            bad += 1;
+            continue;
+        }
+        let e3 = ept_read(frame_of(e4), i3);
+        if e3 & 1 == 0 {
+            bad += 1;
+            continue;
+        }
+        let e2 = ept_read(frame_of(e3), i2);
+        if e2 & 1 == 0 {
+            bad += 1;
+            continue;
+        }
+        let leaf = ept_read(frame_of(e2), i1);
+        if leaf != rf.start_address().as_u64() | EPT_LEAF {
+            bad += 1;
+        }
+    }
+    let npts_usize = npts as usize;
+    let apic_pt = tables[3 + npts_usize + 1];
+    let apic_access = tables[3 + npts_usize + 2];
+    let apic_leaf = ept_read(apic_pt, ((APIC_GPA >> 12) & 0x1FF) as usize);
+    if apic_leaf != apic_access.start_address().as_u64() | EPT_R | EPT_W | EPT_WB {
+        bad += 1;
+    }
+    let mut freed = 0usize;
+    {
+        let mut aspace = owner.aspace.lock();
+        for i in 0..ram.len() as u64 {
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
+                GUEST_WINDOW + i * 0x1000,
+            ));
+            aspace.unmap_user_page(page);
+        }
+    }
+    for f in &ram {
+        if memory::dealloc_frame(*f) {
+            freed += 1;
+        }
+    }
+    for f in &tables {
+        if memory::dealloc_frame(*f) {
+            freed += 1;
+        }
+    }
+    if bad == 0 && freed == expected {
+        serial_println!("[vmx] selftest dry: walk ok, {} frames back in the pool", freed);
+        println!("[vmx] selftest dry: walk ok, {} frames back in the pool", freed);
+    } else {
+        serial_println!(
+            "[vmx] selftest dry: bad leaves {} freed {}/{}",
+            bad,
+            freed,
+            expected
+        );
+    }
+}
+
 fn setup_vmcs(
     vmcs: PhysFrame<Size4KiB>,
     ept_pml4: PhysFrame<Size4KiB>,
@@ -1184,7 +1286,9 @@ fn setup_vmcs(
     w(VMX_PROC_CTLS, proc);
     let exit_ctl = adjust_ctl(m_exit, (1 << 9) | (1 << 15) | (1 << 20) | (1 << 21));
     w(VMX_EXIT_CTLS, exit_ctl);
-    let entry_ctl = adjust_ctl(m_entry, 1 << 15);
+    // bit 9 = host address-space size (IA-32e host); bit 15 (guest IA-32e)
+    // добавляется только в apply_long_mode — real-mode entry с ним валится
+    let entry_ctl = adjust_ctl(m_entry, 1 << 9);
     w(VMX_ENTRY_CTLS, entry_ctl);
     w(VMX_EXCEPTION_BITMAP, (1 << 6) | (1 << 13));
     w(VMX_MSR_BITMAPS, msr_bm);
@@ -1230,7 +1334,8 @@ fn setup_vmcs(
     let cr0_fixed1 = unsafe { Msr::new(IA32_VMX_CR0_FIXED1).read() };
     let cr4_fixed0 = unsafe { Msr::new(IA32_VMX_CR4_FIXED0).read() };
     let cr4_fixed1 = unsafe { Msr::new(IA32_VMX_CR4_FIXED1).read() };
-    let gcr0 = ((0x6000_0010u64 | cr0_fixed0) & cr0_fixed1) & !0x8000_0001;
+    // ET only; NE comes from fixed0, CD/NW are not forced so the guest caches
+    let gcr0 = ((0x0000_0010u64 | cr0_fixed0) & cr0_fixed1) & !0x8000_0001;
     let gcr4 = (0x2000u64 | cr4_fixed0) & cr4_fixed1;
     w(GUEST_CR0, gcr0);
     w(GUEST_CR3, 0);
@@ -1276,7 +1381,8 @@ fn setup_vmcs(
     w(GUEST_TR_LIMIT, 0xFFFF);
     w(GUEST_TR_AR, 0x8B);
     w(GUEST_TR_BASE, 0);
-    let eptp = ept_pml4.start_address().as_u64() | 6 | (3 << 3);
+    // EPTP: bits 2:0 = walk length (3 = four levels), bits 5:3 = mem type (6 = WB)
+    let eptp = ept_pml4.start_address().as_u64() | (6 << 3) | 3;
     w(VMX_EPTP, eptp);
     if failed.is_empty() {
         return true;
