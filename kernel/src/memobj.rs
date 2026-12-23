@@ -35,6 +35,7 @@ pub fn create(npages: u64) -> i64 {
         Some(c) => c,
         None => return -1,
     };
+    memory::set_atag(memory::T_MEMOBJ);
     let mut frames: Vec<PhysFrame<Size4KiB>> = Vec::new();
     for _ in 0..npages {
         match memory::alloc_frame() {
@@ -226,6 +227,7 @@ pub fn close_process(proc: &Arc<Process>) {
                 );
             }
         }
+        memory::set_dtag(memory::T_MEMOBJ);
         let n = obj.frames.len();
         for f in obj.frames.iter() {
             memory::dealloc_frame(*f);

@@ -484,6 +484,7 @@ pub fn smoke() {
     let Some(bar) = mmio_bar(sid) else {
         return;
     };
+    crate::memory::set_atag(crate::memory::T_NIC);
     let Some(ring) = crate::memory::alloc_frame() else {
         return;
     };

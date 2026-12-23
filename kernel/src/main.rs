@@ -87,7 +87,6 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         }
     });
     loop {
-        sched::dbg_main_alive();
         sched::reap();
         x86_64::instructions::interrupts::enable_and_hlt();
     }

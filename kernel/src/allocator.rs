@@ -5,7 +5,7 @@ use x86_64::structures::paging::mapper::MapToError;
 use x86_64::structures::paging::{Mapper, Page, PageTableFlags, Size4KiB};
 use x86_64::VirtAddr;
 pub const HEAP_START: u64 = 0xFFFF_FA00_0000_0000;
-pub const HEAP_SIZE: u64 = 1024 * 1024;
+pub const HEAP_SIZE: u64 = 2 * 1024 * 1024;
 const HEADER: usize = 16;
 const MIN_BLOCK: usize = core::mem::size_of::<FreeBlock>();
 struct FreeBlock {
@@ -138,6 +138,7 @@ pub fn init(mapper: &mut impl Mapper<Size4KiB>) -> Result<(), MapToError<Size4Ki
     let last_page = Page::containing_address(start + HEAP_SIZE - 1u64);
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
     for page in Page::range_inclusive(first_page, last_page) {
+        memory::set_atag(memory::T_HEAP);
         let frame = memory::alloc_frame().ok_or(MapToError::FrameAllocationFailed)?;
         unsafe {
             mapper

@@ -187,6 +187,7 @@ pub fn smoke() {
         line,
         32 + line
     );
+    crate::memory::set_atag(crate::memory::T_DMA);
     let Some(ring) = crate::memory::alloc_frame() else {
         return;
     };
@@ -288,8 +289,11 @@ pub fn smoke() {
     nic.wr(TCTL, 0);
     let _ = dom.detach(sid);
     drop(dom);
+    crate::memory::set_dtag(crate::memory::T_DMA);
     crate::memory::dealloc_frame(ring);
     crate::memory::dealloc_frame(buf);
+    crate::memory::set_dtag(crate::memory::T_MISC);
+    crate::memory::set_atag(crate::memory::T_MISC);
 }
 unsafe fn zero(frame: x86_64::structures::paging::PhysFrame) {
     core::ptr::write_bytes(

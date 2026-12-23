@@ -134,4 +134,7 @@ long nic_tx(const void* buf, u64 len) {
 u64 net_rng() {
     return static_cast<u64>(syscall(Sys::net_rng));
 }
+long net_mac(void* buf) {
+    return syscall(Sys::net_mac, reinterpret_cast<u64>(buf));
+}
 }

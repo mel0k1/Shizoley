@@ -785,6 +785,7 @@ fn zfree_gift(g: &ZGift, why: &str) {
     }
     let n = g.frames.len();
     for f in g.frames.iter() {
+        memory::set_dtag(memory::T_EQ);
         memory::dealloc_frame(*f);
     }
     serial_println!("[eq] zcopy: gift {} {} ({} pages freed)", g.gid, why, n);
@@ -803,7 +804,7 @@ fn zdrop_process(pid: u64) {
         let mut gifts = GIFTS.lock();
         let (dead, rest): (Vec<_>, Vec<_>) = gifts
             .drain(..)
-            .partition(|g| g.owner.id == pid || g.from_pid == pid);
+            .partition(|g| g.owner.id == pid);
         *gifts = rest;
         dead
     };

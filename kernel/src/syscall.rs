@@ -244,6 +244,7 @@ extern "C" fn syscall_dispatch(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u
         43 => crate::net::rx_drain(a1, a2) as u64,
         44 => crate::net::tx(a1, a2) as u64,
         45 => crate::net::rng(),
+        46 => crate::net::mac_to_user(a1) as u64,
         _ => {
             println!("[paparaci] bad syscall {}", nr);
             serial_println!("[paparaci] bad syscall {}", nr);

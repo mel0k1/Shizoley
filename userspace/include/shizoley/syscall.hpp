@@ -48,6 +48,7 @@ enum class Sys : u64 {
     nic_rx = 43,
     nic_tx = 44,
     net_rng = 45,
+    net_mac = 46,
 };
 struct PsEntry {
     u64 pid;
@@ -123,6 +124,7 @@ long net_attach(long eq_handle);
 long nic_rx(void* buf, u64 max);
 long nic_tx(const void* buf, u64 len);
 u64 net_rng();
+long net_mac(void* buf);
 inline long syscall(Sys nr) {
     u64 ret = static_cast<u64>(nr);
     asm volatile("syscall" : "+a"(ret) : : "rcx", "r11", "memory");

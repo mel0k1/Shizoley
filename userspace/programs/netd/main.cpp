@@ -186,7 +186,8 @@ void tcp_seg(Conn* c, u8 flags, const u8* data, u16 n, u32 seq, bool with_mss) {
         f[i] = 0;
     }
     eth_hdr(f, g_have_gw ? g_gw_mac : BCAST, 0x0800);
-    u16 ip_total = static_cast<u16>(40 + n);
+    u8 doff = with_mss ? 6 : 5;
+    u16 ip_total = static_cast<u16>(20 + doff * 4 + n);
     ip_hdr(f, 6, ip_total, g_have_ip ? g_ip : ZEROS, c->dst_ip);
     f[34] = static_cast<u8>(SRC_PORT >> 8);
     f[35] = static_cast<u8>(SRC_PORT);
@@ -200,7 +201,6 @@ void tcp_seg(Conn* c, u8 flags, const u8* data, u16 n, u32 seq, bool with_mss) {
     f[43] = static_cast<u8>(c->rcv_nxt >> 16);
     f[44] = static_cast<u8>(c->rcv_nxt >> 8);
     f[45] = static_cast<u8>(c->rcv_nxt);
-    u8 doff = with_mss ? 6 : 5;
     f[46] = static_cast<u8>(doff << 4);
     f[47] = flags;
     f[48] = static_cast<u8>(4096 >> 8);
@@ -221,7 +221,7 @@ void tcp_seg(Conn* c, u8 flags, const u8* data, u16 n, u32 seq, bool with_mss) {
     s += (static_cast<u32>(c->dst_ip[0]) << 8) | c->dst_ip[1];
     s += (static_cast<u32>(c->dst_ip[2]) << 8) | c->dst_ip[3];
     s += 6;
-    s += 20 + n;
+    s += doff * 4 + n;
     const u8* tcp = f + 34;
     u64 tn = th + n;
     u64 i = 0;
@@ -323,6 +323,7 @@ void tcp_input(Conn* c, const u8* pkt, u64 len, u64 ihl) {
         c->rtx = 0;
         c->rto_at = ticks() + 30;
         tcp_seg(c, 0x10, nullptr, 0, c->snd_nxt, false);
+        tcp_pump(c);
         return;
     }
     if (c->state == CS_EST || c->state == CS_FINW1 || c->state == CS_FINW2) {
@@ -579,10 +580,10 @@ void send_arp_request() {
     f[29] = g_ip[1];
     f[30] = g_ip[2];
     f[31] = g_ip[3];
-    f[32] = GW_IP[0];
-    f[33] = GW_IP[1];
-    f[34] = GW_IP[2];
-    f[35] = GW_IP[3];
+    f[38] = GW_IP[0];
+    f[39] = GW_IP[1];
+    f[40] = GW_IP[2];
+    f[41] = GW_IP[3];
     nic_tx(f, sizeof(f));
 }
 void reply_ok(u64 pid, const char* tag) {
@@ -630,7 +631,7 @@ extern "C" void rx_thread(u64) {
         } else if (!g_have_gw) {
             send_arp_request();
         }
-        tsleep(5);
+        eq_wait(g_q);
     }
 }
 void serve_connect(u64 pid, const u8* req) {
@@ -751,6 +752,9 @@ int main() {
         return 1;
     }
     println("[netd] e1000 attached (pid ", static_cast<u64>(getpid()), ")");
+    if (net_mac(g_mac) != 0) {
+        println("[netd] mac fetch failed");
+    }
     thread_create(rx_thread, rxstack + sizeof(rxstack), 0);
     u8 req[4096 + 16];
     for (;;) {

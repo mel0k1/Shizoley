@@ -60,7 +60,19 @@ struct Net {
 static NET: Mutex<Option<Net>> = Mutex::new(None);
 static OWNER_QID: Mutex<u64> = Mutex::new(0);
 static RNG_STATE: AtomicU64 = AtomicU64::new(0);
-static TX_DEBUGGED: AtomicU64 = AtomicU64::new(0);
+pub fn mac_to_user(buf: u64) -> i64 {
+    let Some(cur) = crate::sched::current() else {
+        return -1;
+    };
+    let guard = NET.lock();
+    let Some(net) = guard.as_ref() else {
+        return -1;
+    };
+    if net.owner.id != cur.proc.id {
+        return -1;
+    }
+    crate::uar::copy_to_user(buf, &net.mac) as i64
+}
 pub fn rng() -> u64 {
     let mut s = RNG_STATE.load(Ordering::Relaxed);
     if s == 0 {
@@ -131,6 +143,7 @@ fn rx_frame_addr(bufs: &[PhysFrame], slot: usize) -> PhysAddr {
     frame + (slot % 2 * RXBUF_SIZE) as u64
 }
 fn teardown(net: Net) {
+    crate::memory::set_dtag(crate::memory::T_NET);
     let regs = Regs(net.regs.0);
     regs.wr(IMC, 0xFFFF_FFFF);
     regs.wr(RCTL, 0);
@@ -202,6 +215,10 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
     };
     let regs_virt = crate::memory::map_mmio(bar, 32);
     let regs = Regs(regs_virt.as_u64() as usize);
+    crate::memory::set_atag(crate::memory::T_NET);
+    regs.wr(IMC, 0xFFFF_FFFF);
+    regs.wr(ICR, 0xFFFF_FFFF);
+    regs.wr(TCTL, 0);
     crate::serial_println!(
         "[net] alloc: cr3 {:#x} ring {:#x} buf0 {:#x} buf4 {:#x}",
         cr3_now(),
@@ -240,8 +257,6 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
                 txbuf_p + (j as u64) * 0x1000,
             )
         })
-        && dom.map(0x14000 + 0x2000, txbuf_p + 0x2000)
-        && dom.map(0x14000 + 0x3000, txbuf_p + 0x3000)
         && dom.attach(sid);
     if !ok {
         crate::memory::dealloc_frame(ring);
@@ -265,8 +280,6 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
             core::ptr::write_volatile(p.add(i * 2), gpa);
         }
     }
-    regs.wr(IMC, 0xFFFF_FFFF);
-    regs.wr(ICR, 0xFFFF_FFFF);
     regs.wr(CTRL, 0x40);
     regs.wr(RDBAL, RXRING_GPA as u32);
     regs.wr(RDBAH, (RXRING_GPA >> 32) as u32);
@@ -280,6 +293,7 @@ fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
     regs.wr(TDH, 0);
     regs.wr(TDT, 0);
     regs.wr(TCTL, 0x0003_F0FA);
+    crate::memory::set_atag(crate::memory::T_MISC);
     Ok(Net {
         regs,
         sid,
@@ -357,7 +371,12 @@ pub fn tx(data: u64, len: u64) -> i64 {
         if net.owner.id != cur.proc.id {
             return -1;
         }
-        while net.tx_used > 0 && tx_slot_done(net.ring, net.tx_next + NDESC - net.tx_used) {
+        while net.tx_used > 0
+            && tx_slot_done(
+                net.ring + 0x100u64,
+                (net.tx_next + TX_SLOTS - net.tx_used) % TX_SLOTS,
+            )
+        {
             net.tx_used -= 1;
         }
         if net.tx_used >= TX_SLOTS {
@@ -371,38 +390,12 @@ pub fn tx(data: u64, len: u64) -> i64 {
         if crate::uar::copy_from_user(data, slice) != 0 {
             return -1;
         }
-        tx_post(net.ring, slot, tx_gpa(slot), len as usize);
+        tx_post(net.ring + 0x100u64, slot, tx_gpa(slot), len as usize);
         net.regs.wr(TDT, (slot + 1) as u32);
         net.tx_next = (slot + 1) % TX_SLOTS;
         net.tx_used += 1;
-        if TX_DEBUGGED.swap(1, Ordering::Relaxed) == 0 {
-            let regs = Regs(net.regs.0);
-            let mut desc = [0u8; 16];
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    crate::memory::phys_to_virt(net.ring)
-                        .as_mut_ptr::<u8>()
-                        .add(slot * 16),
-                    desc.as_mut_ptr(),
-                    16,
-                );
-            }
-            crate::serial_println!(
-                "[net] tx1: tdh {} tdt {} tctl {:#x} tgpt {} icr {:#x} ims {:#x} rctl {:#x} desc {:02x?}",
-                regs.rd(TDH),
-                regs.rd(TDT),
-                regs.rd(TCTL),
-                regs.rd(TGPT),
-                regs.rd(ICR),
-                regs.rd(IMS),
-                regs.rd(RCTL),
-                desc
-            );
-            regs.wr(ICR, 0xFFFF_FFFF);
-        }
         len as i64
     });
-    crate::serial::raw_com1(b"[net] tx done\r\n");
     r
 }
 pub fn timer_hook(ticks: u64) {

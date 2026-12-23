@@ -29,11 +29,10 @@ impl AddressSpace {
         }
     }
     pub fn new_user() -> Result<Self, &'static str> {
-        crate::serial::raw_com1(b"[NU] a\r\n");
+        memory::set_atag(memory::T_PT);
         let root = memory::alloc_frame().ok_or("no frames for user pml4")?;
-        crate::serial::raw_com1(b"[NU] b\r\n");
+        memory::retag(root.start_address().as_u64(), memory::T_PML4);
         unsafe { zero_frame(root) };
-        crate::serial::raw_com1(b"[NU] c\r\n");
         let kernel_root = unsafe {
             &*(memory::phys_to_virt(Self::kernel().pml4.start_address()).as_ptr::<PageTable>())
         };
@@ -47,22 +46,83 @@ impl AddressSpace {
             new_root[i] = if i >= 256 {
                 entry
             } else {
-                match copy_level2(&entry) {
-                    Ok(e) => e,
-                    Err(err) => {
-                        AddressSpace { pml4: root }.teardown();
-                        return Err(err);
-                    }
-                }
+                let mut e = entry;
+                e.set_flags(e.flags() | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::BIT_9);
+                e
             };
         }
-        for i in 0..256 {
-            let e = &mut new_root[i];
-            if e.flags().contains(PageTableFlags::PRESENT) {
-                e.set_flags(e.flags() | PageTableFlags::USER_ACCESSIBLE);
+        memory::set_atag(memory::T_MISC);
+        Ok(AddressSpace { pml4: root })
+    }
+    fn copy_table(entry: &PageTableEntry) -> Option<PhysFrame<Size4KiB>> {
+        let frame = memory::alloc_frame()?;
+        unsafe { zero_frame(frame) };
+        let src: &PageTable = unsafe { &*(memory::phys_to_virt(entry.addr()).as_ptr()) };
+        let dst: &mut PageTable =
+            unsafe { &mut *(memory::phys_to_virt(frame.start_address()).as_mut_ptr()) };
+        for i in 0..512 {
+            let mut child = src[i].clone();
+            if child.flags().contains(PageTableFlags::PRESENT) {
+                child.set_flags(child.flags() | PageTableFlags::BIT_9);
+            }
+            dst[i] = child;
+        }
+        Some(frame)
+    }
+    fn ensure_private(&mut self, page: Page<Size4KiB>) {
+        unsafe {
+            let root: &mut PageTable =
+                &mut *(memory::phys_to_virt(self.pml4.start_address()).as_mut_ptr());
+            let p4 = usize::from(page.p4_index());
+            let e4 = root[p4].clone();
+            if e4.flags().contains(PageTableFlags::PRESENT)
+                && e4.flags().contains(PageTableFlags::BIT_9)
+            {
+                if let Some(f) = Self::copy_table(&e4) {
+                    let mut e = e4;
+                    e.set_addr(f.start_address(), e.flags() & !PageTableFlags::BIT_9);
+                    root[p4] = e;
+                }
+            }
+            let e4 = root[p4].clone();
+            if !e4.flags().contains(PageTableFlags::PRESENT)
+                || e4.flags().contains(PageTableFlags::HUGE_PAGE)
+            {
+                return;
+            }
+            let l3: &mut PageTable = &mut *(memory::phys_to_virt(e4.addr()).as_mut_ptr());
+            let p3 = usize::from(page.p3_index());
+            let e3 = l3[p3].clone();
+            if e3.flags().contains(PageTableFlags::PRESENT)
+                && e3.flags().contains(PageTableFlags::BIT_9)
+                && !e3.flags().contains(PageTableFlags::HUGE_PAGE)
+            {
+                if let Some(f) = Self::copy_table(&e3) {
+                    let mut e = e3;
+                    e.set_addr(f.start_address(), e.flags() & !PageTableFlags::BIT_9);
+                    l3[p3] = e;
+                }
+            }
+            let e3 = l3[p3].clone();
+            if !e3.flags().contains(PageTableFlags::PRESENT)
+                || e3.flags().contains(PageTableFlags::HUGE_PAGE)
+            {
+                return;
+            }
+            let l2: &mut PageTable = &mut *(memory::phys_to_virt(e3.addr()).as_mut_ptr());
+            let p2 = usize::from(page.p2_index());
+            let e2 = l2[p2].clone();
+            if e2.flags().contains(PageTableFlags::PRESENT)
+                && e2.flags().contains(PageTableFlags::BIT_9)
+                && !e2.flags().contains(PageTableFlags::HUGE_PAGE)
+            {
+                if let Some(f) = Self::copy_table(&e2) {
+                    let mut e = e2;
+                    e.set_addr(f.start_address(), e.flags() & !PageTableFlags::BIT_9);
+                    l2[p2] = e;
+                }
             }
         }
-        Ok(AddressSpace { pml4: root })
     }
     fn mapper(&mut self) -> OffsetPageTable<'_> {
         let virt = memory::phys_to_virt(self.pml4.start_address());
@@ -94,6 +154,7 @@ impl AddressSpace {
         frame: PhysFrame<Size4KiB>,
         flags: PageTableFlags,
     ) -> Result<bool, x86_64::structures::paging::mapper::MapToError<Size4KiB>> {
+        self.ensure_private(page);
         self.mark_user_ancestors(page);
         let mut mapper = self.mapper();
         let parent_flags =
@@ -208,6 +269,7 @@ impl AddressSpace {
     }
     // BIT_9 leaves are kernel-owned, never freed here
     pub fn teardown(&mut self) -> u64 {
+        memory::set_dtag(memory::T_TD);
         let mut freed = 0u64;
         unsafe {
             let root: &mut PageTable =
@@ -217,27 +279,36 @@ impl AddressSpace {
                 if !e.flags().contains(PageTableFlags::PRESENT) {
                     continue;
                 }
-                freed += free_subtree(&e, 4);
+                freed += free_subtree(&e, 4, (i as u64) << 39);
                 root[i] = PageTableEntry::new();
             }
         }
         if memory::dealloc_frame(self.pml4) {
             freed += 1;
         }
+        memory::set_dtag(memory::T_MISC);
         freed
     }
+
 }
-unsafe fn free_subtree(entry: &PageTableEntry, level: u8) -> u64 {
-    if !entry.flags().contains(PageTableFlags::PRESENT) {
+unsafe fn free_subtree(entry: &PageTableEntry, level: u8, va: u64) -> u64 {
+    if !entry.flags().contains(PageTableFlags::PRESENT)
+        || entry.flags().contains(PageTableFlags::BIT_9)
+    {
         return 0;
     }
     if level > 1 && !entry.flags().contains(PageTableFlags::HUGE_PAGE) {
         let mut freed = 0u64;
         let table: &PageTable = &*(memory::phys_to_virt(entry.addr()).as_ptr());
+        let shift = 12 + 9 * (level as u64 - 2);
         for i in 0..512 {
-            freed += free_subtree(&table[i], level - 1);
+            freed += free_subtree(&table[i], level - 1, va | ((i as u64) << shift));
         }
-        if memory::dealloc_frame(PhysFrame::containing_address(entry.addr())) {
+        let taddr = entry.addr().as_u64();
+        let kernel_owned = entry.flags().contains(PageTableFlags::BIT_9)
+            || memory::tag_of(taddr) == memory::T_KERN;
+        if kernel_owned {
+        } else if memory::dealloc_frame(PhysFrame::containing_address(entry.addr())) {
             freed += 1;
         }
         return freed;
@@ -247,53 +318,10 @@ unsafe fn free_subtree(entry: &PageTableEntry, level: u8) -> u64 {
         && !f.contains(PageTableFlags::BIT_9)
         && memory::dealloc_frame(PhysFrame::containing_address(entry.addr()))
     {
+        let _ = va;
         return 1;
     }
     0
-}
-fn copy_level2(entry: &PageTableEntry) -> Result<PageTableEntry, &'static str> {
-    if entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-        let mut e = entry.clone();
-        e.set_flags(e.flags() | PageTableFlags::BIT_9);
-        return Ok(e);
-    }
-    let src: &PageTable = unsafe { &*(memory::phys_to_virt(entry.addr()).as_ptr()) };
-    let frame = memory::alloc_frame().ok_or("no frames for page tables")?;
-    unsafe { zero_frame(frame) };
-    let dst: &mut PageTable =
-        unsafe { &mut *(memory::phys_to_virt(frame.start_address()).as_mut_ptr()) };
-    for i in 0..512 {
-        let child = src[i].clone();
-        if child.flags().contains(PageTableFlags::PRESENT) {
-            dst[i] = copy_level1(&child)?;
-        }
-    }
-    let mut new_entry = entry.clone();
-    let flags = new_entry.flags();
-    new_entry.set_addr(frame.start_address(), flags);
-    Ok(new_entry)
-}
-fn copy_level1(entry: &PageTableEntry) -> Result<PageTableEntry, &'static str> {
-    if entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-        return Ok(entry.clone());
-    }
-    let src: &PageTable = unsafe { &*(memory::phys_to_virt(entry.addr()).as_ptr()) };
-    let frame = memory::alloc_frame().ok_or("no frames for page tables")?;
-    unsafe { zero_frame(frame) };
-    let dst: &mut PageTable =
-        unsafe { &mut *(memory::phys_to_virt(frame.start_address()).as_mut_ptr()) };
-    for i in 0..512 {
-        let child = src[i].clone();
-        if child.flags().contains(PageTableFlags::PRESENT) {
-            let mut e = child;
-            e.set_flags(e.flags() | PageTableFlags::BIT_9);
-            dst[i] = e;
-        }
-    }
-    let mut new_entry = entry.clone();
-    let flags = new_entry.flags();
-    new_entry.set_addr(frame.start_address(), flags);
-    Ok(new_entry)
 }
 unsafe fn zero_frame(frame: PhysFrame<Size4KiB>) {
     let virt = memory::phys_to_virt(frame.start_address());
@@ -325,6 +353,24 @@ impl Process {
         }
     }
     pub fn switch(&self) {
+        let a = self.pml4.start_address().as_u64();
+        let t = crate::memory::tag_of(a);
+        if t != crate::memory::T_PML4 && t != crate::memory::T_KERN {
+            static N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            if N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 20 {
+                let mut b = *b"!! CR3-BAD pid 00 pml4 0000000000000000 tag 00\r\n";
+                const H: &[u8; 16] = b"0123456789abcdef";
+                let pid = self.id;
+                b[16] = b'0' + (pid % 10) as u8;
+                b[15] = b'0' + ((pid / 10) % 10) as u8;
+                for i in 0..16 {
+                    b[23 + i] = H[((a >> (4 * (15 - i))) & 0xF) as usize];
+                }
+                b[45] = b'0' + t % 10;
+                b[44] = b'0' + t / 10;
+                crate::serial::raw_com1(&b);
+            }
+        }
         unsafe { Cr3::write(self.pml4, Cr3Flags::empty()) };
     }
 }

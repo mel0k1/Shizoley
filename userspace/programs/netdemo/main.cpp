@@ -46,15 +46,23 @@ int main() {
     u8 nc[9];
     nc[0] = 'N';
     nc[1] = 'C';
-    nc[2] = 10;
-    nc[3] = 0;
-    nc[4] = 2;
-    nc[5] = 100;
-    nc[6] = 0;
+    nc[2] = 0;
+    nc[3] = 10;
+    nc[4] = 0;
+    nc[5] = 2;
+    nc[6] = 100;
     nc[7] = 0;
     nc[8] = 7;
     u8 rep[32];
-    if (!rpc(nc, sizeof(nc), rep, sizeof(rep)) || rep[0] != 'O' || rep[2] != 'C') {
+    bool conn_ok = false;
+    for (int i = 0; i < 100; ++i) {
+        if (rpc(nc, sizeof(nc), rep, sizeof(rep)) && rep[0] == 'O' && rep[2] == 'C') {
+            conn_ok = true;
+            break;
+        }
+        tsleep(20);
+    }
+    if (!conn_ok) {
         println("[netdemo] connect refused (lease pending)");
         return 1;
     }
@@ -69,7 +77,15 @@ int main() {
     for (u64 i = 0; i < 10; ++i) {
         ns[19 + i] = payload[i];
     }
-    if (!rpc(ns, sizeof(ns), rep, sizeof(rep)) || rep[0] != 'O' || rep[2] != 'S') {
+    bool send_ok = false;
+    for (int i = 0; i < 100; ++i) {
+        if (rpc(ns, sizeof(ns), rep, sizeof(rep)) && rep[0] == 'O' && rep[2] == 'S') {
+            send_ok = true;
+            break;
+        }
+        tsleep(20);
+    }
+    if (!send_ok) {
         println("[netdemo] send failed");
         return 1;
     }
