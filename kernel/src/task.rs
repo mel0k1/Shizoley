@@ -284,7 +284,6 @@ impl AddressSpace {
         }
         freed
     }
-
 }
 unsafe fn free_subtree(entry: &PageTableEntry, level: u8) -> u64 {
     if !entry.flags().contains(PageTableFlags::PRESENT)
@@ -473,6 +472,7 @@ pub struct TaskInner {
     pub user_rsp_saved: u64,
     pub wake_ret: u64,
     pub blocked: Option<BlockedRecv>,
+    pub prio: u8,
     payload: Option<Payload>,
 }
 pub struct Task {
@@ -508,6 +508,7 @@ impl Task {
                 user_rsp_saved: 0,
                 wake_ret: 0,
                 blocked: None,
+                prio: 128,
                 payload: None,
             }),
         })

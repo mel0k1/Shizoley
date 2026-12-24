@@ -965,6 +965,7 @@ pub fn guest_create(pages: u64) -> i64 {
 /// Shared by guest_create (VMX present) and the dry selftest (no VMX): the
 /// guest-ownership model from acb6621 lives here — every frame comes from the
 /// bitmap pool and teardown must put all of them back.
+#[allow(clippy::type_complexity)]
 fn build_guest_ept(
     pages: u64,
     owner: &Arc<Process>,
@@ -1182,9 +1183,8 @@ fn dry_selftest() {
     {
         let mut aspace = owner.aspace.lock();
         for i in 0..ram.len() as u64 {
-            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(
-                GUEST_WINDOW + i * 0x1000,
-            ));
+            let page =
+                Page::<Size4KiB>::containing_address(VirtAddr::new(GUEST_WINDOW + i * 0x1000));
             aspace.unmap_user_page(page);
         }
     }
@@ -1199,8 +1199,14 @@ fn dry_selftest() {
         }
     }
     if bad == 0 && freed == expected {
-        serial_println!("[vmx] selftest dry: walk ok, {} frames back in the pool", freed);
-        println!("[vmx] selftest dry: walk ok, {} frames back in the pool", freed);
+        serial_println!(
+            "[vmx] selftest dry: walk ok, {} frames back in the pool",
+            freed
+        );
+        println!(
+            "[vmx] selftest dry: walk ok, {} frames back in the pool",
+            freed
+        );
     } else {
         serial_println!(
             "[vmx] selftest dry: bad leaves {} freed {}/{}",

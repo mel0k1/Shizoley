@@ -64,7 +64,12 @@ static SEND_DBG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::
 pub fn send(sender: &Arc<Task>, dest_pid: u64, buf: u64, len: u64) -> i64 {
     let dn = SEND_DBG.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     if dn < 64 {
-        crate::serial_println!("[ipc] dbg send #{} from {} -> {}", dn, sender.proc.id, dest_pid);
+        crate::serial_println!(
+            "[ipc] dbg send #{} from {} -> {}",
+            dn,
+            sender.proc.id,
+            dest_pid
+        );
     }
     if len == 0 || len as usize > MAX_MSG {
         return -1;

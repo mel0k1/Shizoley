@@ -15,19 +15,42 @@ const FRAME_SIZE: u64 = 4096;
 // bitmap allocator, one bit per 4 KiB frame
 struct BitmapFrames {
     base: u64,
-    bits: [u64; BITMAP_WORDS],
+    bits: Bits,
     cursor: usize,
+}
+// static 512 MiB window at boot, heap-grown once the allocator is up
+#[allow(clippy::large_enum_variant)]
+enum Bits {
+    Static([u64; BITMAP_WORDS]),
+    Grown(Vec<u64>),
+}
+impl Bits {
+    fn slice(&self) -> &[u64] {
+        match self {
+            Bits::Static(a) => a.as_slice(),
+            Bits::Grown(v) => v.as_slice(),
+        }
+    }
+    fn slice_mut(&mut self) -> &mut [u64] {
+        match self {
+            Bits::Static(a) => a.as_mut_slice(),
+            Bits::Grown(v) => v.as_mut_slice(),
+        }
+    }
+    fn bit_len(&self) -> u64 {
+        (self.slice().len() * 64) as u64
+    }
 }
 impl BitmapFrames {
     fn new(base_frame: u64) -> Self {
         BitmapFrames {
             base: base_frame,
-            bits: [0u64; BITMAP_WORDS],
+            bits: Bits::Static([0u64; BITMAP_WORDS]),
             cursor: 0,
         }
     }
     fn total_bits(&self) -> u64 {
-        (BITMAP_WORDS * 64) as u64
+        self.bits.bit_len()
     }
     fn mark_used(&mut self, frame_no: u64) {
         let Some(idx) = frame_no.checked_sub(self.base / FRAME_SIZE) else {
@@ -36,7 +59,7 @@ impl BitmapFrames {
         if idx >= self.total_bits() {
             return;
         }
-        self.bits[idx as usize / 64] |= 1 << (idx % 64);
+        self.bits.slice_mut()[idx as usize / 64] |= 1 << (idx % 64);
     }
     fn mark_free(&mut self, frame_no: u64) {
         let Some(idx) = frame_no.checked_sub(self.base / FRAME_SIZE) else {
@@ -45,21 +68,22 @@ impl BitmapFrames {
         if idx >= self.total_bits() {
             return;
         }
-        self.bits[idx as usize / 64] &= !(1 << (idx % 64));
+        self.bits.slice_mut()[idx as usize / 64] &= !(1 << (idx % 64));
     }
     fn alloc(&mut self) -> Option<PhysFrame<Size4KiB>> {
         let total = self.total_bits() as usize;
+        let words = self.bits.slice().len();
         let start_word = self.cursor / 64;
-        for w_off in 0..BITMAP_WORDS {
-            let word_idx = (start_word + w_off) % BITMAP_WORDS;
+        for w_off in 0..words {
+            let word_idx = (start_word + w_off) % words;
             let base_bit = if w_off == 0 { self.cursor % 64 } else { 0 };
-            let w = self.bits[word_idx] | ((1u64 << base_bit) - 1);
+            let w = self.bits.slice()[word_idx] | ((1u64 << base_bit) - 1);
             if w == u64::MAX {
                 continue;
             }
             let first = w.trailing_ones();
             let i = word_idx * 64 + first as usize;
-            self.bits[word_idx] |= 1 << first;
+            self.bits.slice_mut()[word_idx] |= 1 << first;
             self.cursor = (i + 1) % total;
             let addr = (self.base / FRAME_SIZE + i as u64) * FRAME_SIZE;
             return Some(PhysFrame::containing_address(PhysAddr::new(addr)));
@@ -76,30 +100,41 @@ impl BitmapFrames {
         let off0 = (step - (first_fno % step)) % step;
         let mut cand = off0;
         while cand < total {
-            if cand + count <= total {
-                let mut taken = false;
+            if cand + count <= total && self.range_free(cand as usize, count as usize) {
+                let mut v = Vec::new();
                 for k in 0..count {
                     let i = (cand + k) as usize;
-                    if self.bits[i / 64] & (1 << (i % 64)) != 0 {
-                        taken = true;
-                        break;
-                    }
+                    self.bits.slice_mut()[i / 64] |= 1 << (i % 64);
+                    let addr = (first_fno + cand + k) * FRAME_SIZE;
+                    v.push(PhysFrame::containing_address(PhysAddr::new(addr)));
                 }
-                if !taken {
-                    let mut v = Vec::new();
-                    for k in 0..count {
-                        let i = (cand + k) as usize;
-                        self.bits[i / 64] |= 1 << (i % 64);
-                        let addr = (first_fno + cand + k) * FRAME_SIZE;
-                        v.push(PhysFrame::containing_address(PhysAddr::new(addr)));
-                    }
-                    self.cursor = ((cand + count) % total) as usize;
-                    return Some(v);
-                }
+                self.cursor = ((cand + count) % total) as usize;
+                return Some(v);
             }
             cand += step;
         }
         None
+    }
+    // word-level scan: any occupied bit in [from, from+count)
+    fn range_free(&self, from: usize, count: usize) -> bool {
+        let bits = self.bits.slice();
+        let end = from + count;
+        let mut i = from;
+        while i < end {
+            let off = i % 64;
+            let run = core::cmp::min(64 - off, end - i);
+            let w = bits[i / 64] | ((1u64 << off) - 1);
+            let mask = if run == 64 {
+                u64::MAX
+            } else {
+                (1u64 << run) - 1
+            };
+            if w & mask != 0 {
+                return false;
+            }
+            i += run;
+        }
+        true
     }
     fn free(&mut self, frame: PhysFrame<Size4KiB>) -> bool {
         let frame_no = frame.start_address().as_u64() / FRAME_SIZE;
@@ -107,14 +142,60 @@ impl BitmapFrames {
             Some(i) if i < self.total_bits() => i as usize,
             _ => return false,
         };
-        if self.bits[idx / 64] & (1 << (idx % 64)) == 0 {
+        if self.bits.slice()[idx / 64] & (1 << (idx % 64)) == 0 {
             return false;
         }
-        self.bits[idx / 64] &= !(1 << (idx % 64));
+        self.bits.slice_mut()[idx / 64] &= !(1 << (idx % 64));
         true
     }
 }
 static FRAMES: Mutex<Option<BitmapFrames>> = Mutex::new(None);
+// usable ranges (frame numbers, end exclusive) seen at boot, replayed at extend
+struct RangeList {
+    ranges: [(u64, u64); 32],
+    len: usize,
+}
+static USABLE: Mutex<RangeList> = Mutex::new(RangeList {
+    ranges: [(0, 0); 32],
+    len: 0,
+});
+static MAX_USABLE_FRAME: AtomicU64 = AtomicU64::new(0);
+// after the heap exists, cover usable ram beyond the static 512 MiB window
+pub fn extend_bitmap() {
+    let max_frame = MAX_USABLE_FRAME.load(Ordering::Acquire);
+    let mut guard = FRAMES.lock();
+    let Some(bm) = guard.as_mut() else {
+        return;
+    };
+    let first_fno = bm.base / FRAME_SIZE;
+    let covered = bm.total_bits();
+    if max_frame <= first_fno + covered {
+        return;
+    }
+    let words = ((max_frame - first_fno) as usize).div_ceil(64);
+    let mut grown = Vec::with_capacity(words);
+    grown.extend_from_slice(bm.bits.slice());
+    grown.resize(words, 0);
+    let mut freed = 0u64;
+    let ul = USABLE.lock();
+    for (start, end) in ul.ranges.iter().take(ul.len) {
+        let lo = (*start).max(first_fno + covered);
+        if lo >= *end {
+            continue;
+        }
+        for f in lo..*end {
+            let idx = (f - first_fno) as usize;
+            grown[idx / 64] &= !(1 << (idx % 64));
+            freed += 1;
+        }
+    }
+    bm.bits = Bits::Grown(grown);
+    let mib = freed * FRAME_SIZE / (1024 * 1024);
+    crate::serial_println!(
+        "[memory] bitmap grown: +{} MiB usable beyond the 512 MiB window",
+        mib
+    );
+}
 pub fn init(boot_info: &'static BootInfo) -> OffsetPageTable<'static> {
     let phys_offset = boot_info.physical_memory_offset;
     PHYS_OFFSET.call_once(|| phys_offset);
@@ -145,6 +226,21 @@ fn init_bitmap(map: &MemoryMap) {
     }
     if min_frame == u64::MAX {
         panic!("no usable memory regions");
+    }
+    MAX_USABLE_FRAME.store(max_frame, Ordering::Release);
+    {
+        let mut ul = USABLE.lock();
+        for region in map.iter() {
+            if region.region_type != MemoryRegionType::Usable || ul.len == ul.ranges.len() {
+                continue;
+            }
+            let n = ul.len;
+            ul.ranges[n] = (
+                region.range.start_frame_number,
+                region.range.end_frame_number,
+            );
+            ul.len = n + 1;
+        }
     }
     let covered = BITMAP_WORDS as u64 * 64;
     if max_frame - min_frame > covered {
@@ -265,5 +361,5 @@ pub fn frames_used() -> u64 {
     let Some(bm) = guard.as_ref() else {
         return 0;
     };
-    bm.bits.iter().map(|w| w.count_ones() as u64).sum()
+    bm.bits.slice().iter().map(|w| w.count_ones() as u64).sum()
 }

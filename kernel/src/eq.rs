@@ -799,9 +799,7 @@ fn zdrop_handle(gid: u64) {
 fn zdrop_process(pid: u64) {
     let dead: Vec<ZGift> = {
         let mut gifts = GIFTS.lock();
-        let (dead, rest): (Vec<_>, Vec<_>) = gifts
-            .drain(..)
-            .partition(|g| g.owner.id == pid);
+        let (dead, rest): (Vec<_>, Vec<_>) = gifts.drain(..).partition(|g| g.owner.id == pid);
         *gifts = rest;
         dead
     };

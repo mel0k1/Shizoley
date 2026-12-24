@@ -39,6 +39,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     interrupts::init();
     let mut mapper = memory::init(boot_info);
     allocator::init(&mut mapper).expect("heap init failed");
+    memory::extend_bitmap();
     uar::init();
     simd::init();
     memory::init_pat();

@@ -126,11 +126,24 @@ pub fn on_tick() {
         let mut s = SCHED.lock();
         s.ready.push_back(cur.clone());
     }
-    if let Some(next) = pop_ready() {
-        if !Arc::ptr_eq(&next, &cur) {
-            switch_to(next);
+    // priority quantum: a task keeps its quantum against worse-prio waiters,
+    // equal-prio tasks rotate round-robin, strictly better ones preempt
+    if best_ready_prio() <= cur.inner().prio {
+        if let Some(next) = pop_ready() {
+            if !Arc::ptr_eq(&next, &cur) {
+                switch_to(next);
+            }
         }
     }
+}
+fn best_ready_prio() -> u8 {
+    SCHED
+        .lock()
+        .ready
+        .iter()
+        .map(|t| t.inner().prio)
+        .min()
+        .unwrap_or(u8::MAX)
 }
 pub fn yield_now() {
     interrupts::disable();
@@ -235,14 +248,28 @@ fn maybe_destroy_process(proc: &Arc<Process>) {
     );
 }
 fn pop_ready() -> Option<Arc<Task>> {
-    loop {
-        let task = SCHED.lock().ready.pop_front()?;
-        if task.inner().state == TaskState::Finished {
-            REAPED.lock().push(task);
-            continue;
+    // runs from timer context: no allocations here, a waiting heap lock
+    // would never be released by the interrupted task on this cpu
+    let mut s = SCHED.lock();
+    let mut i = 0;
+    while i < s.ready.len() {
+        if s.ready[i].inner().state == TaskState::Finished {
+            let t = s.ready.remove(i).unwrap();
+            REAPED.lock().push(t);
+        } else {
+            i += 1;
         }
-        return Some(task);
     }
+    if s.ready.is_empty() {
+        return None;
+    }
+    let best = s
+        .ready
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, t)| t.inner().prio)
+        .map(|(i, _)| i);
+    best.and_then(|i| s.ready.remove(i))
 }
 pub fn kill_process(target: u64) -> i64 {
     if target == 0 {

@@ -138,6 +138,53 @@ jobs:
             kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin
           if-no-files-found: ignore
 
+  kernel-highmem:
+    name: kernel (rust, 768 MiB RAM)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel
+
+      - name: install bootimage
+        run: cargo install bootimage
+
+      - name: build boot image
+        working-directory: kernel
+        run: cargo bootimage
+
+      - name: smoke test in qemu (high memory)
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-system-x86
+          set +e
+          timeout 120 qemu-system-x86_64 \
+            -machine q35 -m 768M -cpu max,la57=off -device intel-iommu,intremap=off \
+            -device e1000,netdev=n0 -netdev user,id=n0,hostfwd=udp:127.0.0.1:4242-10.0.2.99:4242,guestfwd=tcp:10.0.2.100:7-cmd:cat \
+            -drive format=raw,file=kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin \
+            -display none -serial stdio -no-reboot -no-shutdown \
+            > serial.log 2>&1
+          set -e
+          cat serial.log
+          grep -qE "\[memory\] bitmap grown: \+[0-9]+ MiB usable beyond the 512 MiB window" serial.log
+          grep -qE "process 'init' \(1\) finished" serial.log
+          grep -qF "[init] napped (measured " serial.log
+
+      - name: upload artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-highmem-failure
+          path: |
+            serial.log
+            kernel/target/x86_64-paparaci/debug/bootimage-paparaci.bin
+          if-no-files-found: ignore
+
   userspace:
     name: userspace (c++, ${{ matrix.runner }})
     strategy:

@@ -133,11 +133,11 @@ fn tx_gpa(slot: usize) -> u64 {
     TXBUF_GPA + (slot as u64) * RXBUF_SIZE as u64
 }
 fn tx_frame_addr(bufs: &[PhysFrame], slot: usize) -> PhysAddr {
-    let frame = bufs[4 + (slot / 2) as usize].start_address();
+    let frame = bufs[4 + slot / 2].start_address();
     frame + (slot % 2 * RXBUF_SIZE) as u64
 }
 fn rx_frame_addr(bufs: &[PhysFrame], slot: usize) -> PhysAddr {
-    let frame = bufs[(slot / 2) as usize].start_address();
+    let frame = bufs[slot / 2].start_address();
     frame + (slot % 2 * RXBUF_SIZE) as u64
 }
 fn teardown(net: Net) {
@@ -193,7 +193,9 @@ pub fn attach(eq_handle: u64) -> i64 {
 }
 fn cr3_now() -> u64 {
     let r: u64;
-    unsafe { core::arch::asm!("mov {r}, cr3", r = out(reg) r, options(nomem, nostack, preserves_flags)) };
+    unsafe {
+        core::arch::asm!("mov {r}, cr3", r = out(reg) r, options(nomem, nostack, preserves_flags))
+    };
     r
 }
 fn setup(owner: Arc<crate::task::Process>) -> Result<Net, &'static str> {
@@ -330,8 +332,7 @@ pub fn rx_drain(buf: u64, max: u64) -> i64 {
         }
         let src = rx_frame_addr(&net.bufs, slot);
         let frame = crate::memory::phys_to_virt(src).as_u64();
-        let slice =
-            unsafe { core::slice::from_raw_parts(frame as *const u8, len) };
+        let slice = unsafe { core::slice::from_raw_parts(frame as *const u8, len) };
         if crate::uar::copy_to_user(buf, slice) != 0 {
             return -1;
         }
@@ -380,8 +381,7 @@ pub fn tx(data: u64, len: u64) -> i64 {
         let slot = net.tx_next;
         let dst = tx_frame_addr(&net.bufs, slot);
         let va = crate::memory::phys_to_virt(dst).as_u64();
-        let slice =
-            unsafe { core::slice::from_raw_parts_mut(va as *mut u8, len as usize) };
+        let slice = unsafe { core::slice::from_raw_parts_mut(va as *mut u8, len as usize) };
         if crate::uar::copy_from_user(data, slice) != 0 {
             return -1;
         }
@@ -394,7 +394,7 @@ pub fn tx(data: u64, len: u64) -> i64 {
     r
 }
 pub fn timer_hook(ticks: u64) {
-    if ticks % HOOK_EVERY != 0 {
+    if !ticks.is_multiple_of(HOOK_EVERY) {
         return;
     }
     let Some(qid) = OWNER_QID.try_lock().map(|g| *g) else {
